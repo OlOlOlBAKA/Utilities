@@ -207,7 +207,7 @@ task.spawn(function()
 	while not bridgeStop and player.Parent and player:GetAttribute(attrSession) == bridgeSession do
 		local isSellingBridge = player:GetAttribute(attrSelling) == true
 		local isActiveBridge = player:GetAttribute(attrActive) == true
-		if player:GetAttribute(attrEnabled) == true and (isActiveBridge or isSellingBridge) then
+		if player:GetAttribute(attrEnabled) == true and isActiveBridge and not isSellingBridge then
 			local pulse = tonumber(player:GetAttribute(attrPulse)) or 0
 			if pulse ~= lastPulseSeen then
 				lastPulseSeen = pulse
@@ -858,7 +858,8 @@ run_on_actor(actor, [==[
 		return ok3 and ok4
 	end
 
-	local function focusAndPress(btn: GuiObject?, useBridgeClick: boolean?, navOnlyFirst: boolean?): boolean
+	-- ขายปลาใช้ UI Navigation อย่างเดียว ไม่ส่ง VIM click
+	local function focusAndPress(btn: GuiObject?, _useBridgeClick: boolean?, _navOnlyFirst: boolean?): boolean
 		if not btn or not btn.Parent then return false end
 
 		local okSelect = pcall(function()
@@ -868,23 +869,6 @@ run_on_actor(actor, [==[
 
 		local navPressed = okSelect and pressConfirmKey() or false
 		task.wait(0.14)
-
-		if navOnlyFirst then
-			return navPressed
-		end
-
-		if useBridgeClick or not navPressed then
-			local pos = btn.AbsolutePosition
-			local size = btn.AbsoluteSize
-			if size.X > 0 and size.Y > 0 then
-				local cx = pos.X + size.X * 0.5
-				local cy = pos.Y + size.Y * 0.5
-				triggerHostClickAt(cx, cy, 0.05)
-				task.wait(0.18)
-				return true
-			end
-		end
-
 		return navPressed
 	end
 
@@ -1145,7 +1129,7 @@ run_on_actor(actor, [==[
 					local labelText = choiceBtn:IsA("TextButton") and choiceBtn.Text or ""
 					print("[auto sell] choices target (try " .. attempt .. "):", choiceBtn:GetFullName(), "| text:", labelText)
 				end
-				focusAndPress(choiceBtn, true, false)
+				focusAndPress(choiceBtn, false, true)
 			end
 
 			local opened = waitUntilNoTimeout(function()
@@ -1239,13 +1223,13 @@ run_on_actor(actor, [==[
 			end
 
 			if gridItem then
-				focusAndPress(gridItem, true, false)
+				focusAndPress(gridItem, false, true)
 				task.wait(0.22)
 			end
 
 			local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
 			if not sellAllGui then break end
-			focusAndPress(sellAllGui, true, false)
+			focusAndPress(sellAllGui, false, true)
 
 			local confirmShown = waitUntilNoTimeout(function()
 				local ok, tr = pcall(function() return tonumber(store.sellConfirmTransparency) or 1 end)
@@ -1258,7 +1242,7 @@ run_on_actor(actor, [==[
 					if config.debugSnapshots then
 						print("[auto sell] confirm yes:", yesBtn:GetFullName(), "| label:", getButtonLabelText(yesBtn))
 					end
-					focusAndPress(yesBtn, true, false)
+					focusAndPress(yesBtn, false, true)
 				end
 			end
 
@@ -1268,7 +1252,7 @@ run_on_actor(actor, [==[
 				soldAny = true
 				noProgressStreak = 0
 			elseif not confirmShown then
-				focusAndPress(sellAllGui, true, false)
+				focusAndPress(sellAllGui, false, true)
 				task.wait(0.5)
 				afterCount = getBagStats()
 				if afterCount < beforeCount then
@@ -1501,7 +1485,7 @@ run_on_actor(actor, [==[
 	local currentSpot: Model? = nil
 	local catches, failures, consecutiveFailures = 0, 0, 0
 	logStage("ReadyToStart")
-	print("[auto fish] ready (Host QueueSync + Chat Toggle On Sell + File Config Save)")
+	print("[auto fish] ready (NavOnly Sell + Host QueueSync + Chat Toggle + File Config)")
 
 	do
 		local initCount, initCap = getBagStats()
