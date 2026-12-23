@@ -260,7 +260,7 @@ run_on_actor(actor, [==[
 		confirmButtonNames = { "Sell", "Confirm", "Yes", "Accept", "Ok" },
 		closeButtonNames = { "Close", "Exit", "X" },
 		sellStepDelay = 0.16,
-		maxSellRounds = 50,
+		maxSellRounds = 100,
 
 		uiPosX = 16,
 		uiPosYScale = 0.5,
