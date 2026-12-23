@@ -415,35 +415,7 @@ run_on_actor(actor, [==[
 	local chatPrevCoreActive: boolean? = nil
 
 	local function setChatForSelling(hideChat: boolean)
-		if hideChat then
-			pcall(function()
-				local chatCfg = TextChatService:FindFirstChildOfClass("ChatWindowConfiguration")
-				if chatCfg then
-					if chatPrevEnabled == nil then chatPrevEnabled = chatCfg.Enabled end
-					chatCfg.Enabled = false
-				end
-			end)
-			pcall(function()
-				if chatPrevCoreActive == nil then
-					chatPrevCoreActive = StarterGui:GetCore("ChatActive")
-				end
-				StarterGui:SetCore("ChatActive", false)
-			end)
-		else
-			pcall(function()
-				local chatCfg = TextChatService:FindFirstChildOfClass("ChatWindowConfiguration")
-				if chatCfg and chatPrevEnabled ~= nil then
-					chatCfg.Enabled = chatPrevEnabled
-				end
-			end)
-			pcall(function()
-				if chatPrevCoreActive ~= nil then
-					StarterGui:SetCore("ChatActive", chatPrevCoreActive)
-				end
-			end)
-			chatPrevEnabled = nil
-			chatPrevCoreActive = nil
-		end
+		
 	end
 
 	local enabled = true
