@@ -55,7 +55,58 @@ local attrClickY = "__FishBridgeClickY"
 local attrSelling = "__FishBridgeSelling"
 local attrStartEpoch = "__FishScriptStartEpoch"
 local attrAutoExec = "__FishAutoExecEnabled"
+local attrQueueSync = "__FishQueueSync"
 local sessionKey = "__OvernightAutoFish"
+
+local function armHostQueueOnTeleport(enabledFlag: boolean)
+	local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
+		or (type(queueteport) == "function" and queueteport)
+		or nil
+	if not queueFn then
+		warn("[auto execute] queue_on_teleport not available on host")
+		return
+	end
+	if not enabledFlag then
+		print("[auto execute] OFF (host queue skipped)")
+		return
+	end
+
+	local payload = string.format([==[
+		local env = (type(getgenv) == "function" and getgenv()) or _G
+		env.Executed = false
+		env.ExecutedJobId = ""
+		if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
+		local Players = game:GetService("Players")
+		local lp = Players.LocalPlayer or Players.PlayerAdded:Wait()
+		local guardAttr = "__TestingFishingQueuedJob"
+		local job = tostring(game.JobId)
+		if job ~= "" and lp:GetAttribute(guardAttr) == job then return end
+		lp:SetAttribute(guardAttr, job)
+		local okFetch, src = pcall(function() return game:HttpGet(%q, true) end)
+		if not okFetch or type(src) ~= "string" or src == "" then
+			lp:SetAttribute(guardAttr, "")
+			warn("[auto execute] HttpGet failed:", src)
+			return
+		end
+		local fn, err = loadstring(src)
+		if type(fn) ~= "function" then
+			lp:SetAttribute(guardAttr, "")
+			warn("[auto execute] loadstring failed:", err)
+			return
+		end
+		task.spawn(function()
+			local okRun, runErr = pcall(fn)
+			if not okRun then warn("[auto execute] runtime error:", runErr) end
+		end)
+	]==], AUTO_EXEC_URL)
+
+	local ok = pcall(queueFn, payload)
+	if ok then
+		print("[auto execute] ON (host queued for next teleport)")
+	else
+		warn("[auto execute] host queue_on_teleport failed")
+	end
+end
 
 local function getVim()
 	local ok, vim = pcall(function()
@@ -129,9 +180,17 @@ player:SetAttribute(attrClickX, -1)
 player:SetAttribute(attrClickY, -1)
 player:SetAttribute(attrSelling, false)
 player:SetAttribute(attrStartEpoch, os.clock() - scriptStartClock)
+player:SetAttribute(attrQueueSync, 0)
 if player:GetAttribute(attrAutoExec) == nil then
 	player:SetAttribute(attrAutoExec, true)
 end
+
+armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
+
+local queueSignalConn = player:GetAttributeChangedSignal(attrQueueSync):Connect(function()
+	if player:GetAttribute(attrSession) ~= bridgeSession then return end
+	armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
+end)
 
 local hostVimInput = createVimReelInput()
 local lastPulseSeen = 0
@@ -165,6 +224,7 @@ task.spawn(function()
 		task.wait(0.015)
 	end
 	pcall(function() playerRemovingConn:Disconnect() end)
+	pcall(function() queueSignalConn:Disconnect() end)
 	print("[host vim] exited | sent:", sent)
 end)
 
@@ -188,7 +248,6 @@ run_on_actor(actor, [==[
 	local player = Players.LocalPlayer
 	if not player then return end
 
-	local AUTO_EXEC_URL = "https://raw.githubusercontent.com/OlOlOlBAKA/Utilities/refs/heads/main/TestingFishing.lua"
 	local CONFIG_DIR = "AutoFishConfig"
 	local CONFIG_FILE = CONFIG_DIR .. "/settings.json"
 
@@ -201,6 +260,7 @@ run_on_actor(actor, [==[
 	local attrClickY = "__FishBridgeClickY"
 	local attrSelling = "__FishBridgeSelling"
 	local attrAutoExec = "__FishAutoExecEnabled"
+	local attrQueueSync = "__FishQueueSync"
 	local sessionKey = "__OvernightAutoFish"
 
 	local bridgeSession = player:GetAttribute(attrSession)
@@ -343,6 +403,14 @@ run_on_actor(actor, [==[
 
 	loadConfigFromFile()
 
+	local queueSeq = 0
+	local function syncQueueOnTeleport()
+		player:SetAttribute(attrAutoExec, config.autoExecuteEnabled == true)
+		queueSeq += 1
+		player:SetAttribute(attrQueueSync, queueSeq)
+	end
+	syncQueueOnTeleport()
+
 	local chatPrevEnabled: boolean? = nil
 	local chatPrevCoreActive: boolean? = nil
 
@@ -377,49 +445,6 @@ run_on_actor(actor, [==[
 			chatPrevCoreActive = nil
 		end
 	end
-
-	local function syncQueueOnTeleport()
-		local queueFn = queue_on_teleport or queueteport
-		if type(queueFn) ~= "function" then return end
-		if not config.autoExecuteEnabled then
-			print("[auto execute] OFF (not queued)")
-			return
-		end
-		local payload = string.format([==[
-			local env = (type(getgenv) == "function" and getgenv()) or _G
-			env.Executed = false
-			env.ExecutedJobId = ""
-			if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
-			local Players = game:GetService("Players")
-			local lp = Players.LocalPlayer or Players.PlayerAdded:Wait()
-			local guardAttr = "__TestingFishingQueuedJob"
-			local job = tostring(game.JobId)
-			if job ~= "" and lp:GetAttribute(guardAttr) == job then return end
-			lp:SetAttribute(guardAttr, job)
-			local okFetch, src = pcall(function() return game:HttpGet(%q, true) end)
-			if not okFetch or type(src) ~= "string" or src == "" then
-				lp:SetAttribute(guardAttr, "")
-				warn("[auto execute] HttpGet failed:", src)
-				return
-			end
-			local fn, err = loadstring(src)
-			if type(fn) ~= "function" then
-				lp:SetAttribute(guardAttr, "")
-				warn("[auto execute] loadstring failed:", err)
-				return
-			end
-			task.spawn(function()
-				local okRun, runErr = pcall(fn)
-				if not okRun then warn("[auto execute] runtime error:", runErr) end
-			end)
-		]==], AUTO_EXEC_URL)
-		pcall(function()
-			queueFn(payload)
-			print("[auto execute] ON (queued for next teleport)")
-		end)
-	end
-
-	syncQueueOnTeleport()
 
 	local enabled = true
 	local isSelling = false
@@ -1476,7 +1501,7 @@ run_on_actor(actor, [==[
 	local currentSpot: Model? = nil
 	local catches, failures, consecutiveFailures = 0, 0, 0
 	logStage("ReadyToStart")
-	print("[auto fish] ready (Chat Toggle On Sell + File Config Save)")
+	print("[auto fish] ready (Host QueueSync + Chat Toggle On Sell + File Config Save)")
 
 	do
 		local initCount, initCap = getBagStats()
