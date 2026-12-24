@@ -78,12 +78,15 @@ local attrSavedSpots = "__FishSavedSpotsJson"
 local attrSelectedSpot = "__FishSelectedSpot"
 local attrForceSellReq = "__FishForceSellReq"
 local attrWebhookUrl = "__FishBiomeWebhookUrl"
-local attrWebhookRoleId = "__FishBiomeWebhookRoleId"
+local attrPrivateServerLink = "__FishPrivateServerLink"
+local attrWebhookRoleMapJson = "__FishBiomeRoleMapJson"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomeWebhookPingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
 local attrBiomeCurrent = "__FishCurrentBiome"
 local attrBiomeSeq = "__FishBiomeSeq"
+local attrBiomeScanEnabled = "__FishBiomeScanEnabled"
+local attrBiomeScanInterval = "__FishBiomeScanInterval"
 local attrBagStatus = "__FishBagStatusText"
 local attrCatchStats = "__FishCatchStatsText"
 local attrLastActivity = "__FishLastActivityText"
@@ -91,8 +94,8 @@ local sessionKey = "__OvernightAutoFish"
 
 local BIOME_LIST = {
 	"NORMAL", "WINDY", "SNOWY", "RAINY", "SANDSTORM", "HELL", "STARFALL", "HEAVEN",
-	"LOST_FOREST", "CORRUPTION", "NULL", "GLITCHED",
-	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE_RADIANT_FOREST",
+	"LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
+	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST",
 }
 
 local KNOWN_BIOMES = {}
@@ -107,14 +110,17 @@ local function normalizeBiomeName(raw: any): string?
 		return nil
 	end
 	local s = raw:match("^%[%s*(.-)%s*%]$") or raw
-	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper():gsub("%s+", "_")
+	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper():gsub("%s+", " ")
 	if s == "" then
 		return nil
 	end
 	if s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
 		return "GLITCHED"
 	end
-	return s
+	if KNOWN_BIOMES[s] then
+		return s
+	end
+	return nil
 end
 
 local function normalizePingMode(raw: any): string
@@ -190,6 +196,39 @@ local function encodePingMap(map: { [string]: string }): string
 	local clean = {}
 	for _, b in ipairs(BIOME_LIST) do
 		clean[b] = normalizePingMode(map[b])
+	end
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode(clean)
+	end)
+	return ok and encoded or "{}"
+end
+
+local function decodeRoleMap(raw: any): { [string]: string }
+	local map = {}
+	for _, b in ipairs(BIOME_LIST) do
+		map[b] = ""
+	end
+	if type(raw) ~= "string" or raw == "" then
+		return map
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if ok and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			local normKey = normalizeBiomeName(k)
+			if normKey and KNOWN_BIOMES[normKey] then
+				map[normKey] = tostring(v or ""):gsub("%D", "")
+			end
+		end
+	end
+	return map
+end
+
+local function encodeRoleMap(map: { [string]: string }): string
+	local clean = {}
+	for _, b in ipairs(BIOME_LIST) do
+		clean[b] = tostring(map[b] or ""):gsub("%D", "")
 	end
 	local ok, encoded = pcall(function()
 		return HttpService:JSONEncode(clean)
@@ -440,6 +479,8 @@ player:SetAttribute(attrWebhookTestReq, 0)
 
 if type(player:GetAttribute(attrBiomeCurrent)) ~= "string" then player:SetAttribute(attrBiomeCurrent, "NORMAL") end
 if tonumber(player:GetAttribute(attrBiomeSeq)) == nil then player:SetAttribute(attrBiomeSeq, 0) end
+if player:GetAttribute(attrBiomeScanEnabled) == nil then player:SetAttribute(attrBiomeScanEnabled, true) end
+if tonumber(player:GetAttribute(attrBiomeScanInterval)) == nil then player:SetAttribute(attrBiomeScanInterval, 3) end
 if type(player:GetAttribute(attrBagStatus)) ~= "string" then player:SetAttribute(attrBagStatus, "0/0") end
 if type(player:GetAttribute(attrCatchStats)) ~= "string" then player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0") end
 if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttribute(attrLastActivity, "Starting") end
@@ -455,9 +496,10 @@ if type(player:GetAttribute(attrSavedSpots)) ~= "string" then
 end
 if type(player:GetAttribute(attrSelectedSpot)) ~= "string" then player:SetAttribute(attrSelectedSpot, "Auto (Saved First)") end
 if type(player:GetAttribute(attrWebhookUrl)) ~= "string" then player:SetAttribute(attrWebhookUrl, "") end
-if type(player:GetAttribute(attrWebhookRoleId)) ~= "string" then player:SetAttribute(attrWebhookRoleId, "") end
-if tonumber(player:GetAttribute(attrWebhookDebounce)) == nil then player:SetAttribute(attrWebhookDebounce, 3) end
+if type(player:GetAttribute(attrPrivateServerLink)) ~= "string" then player:SetAttribute(attrPrivateServerLink, "") end
+if type(player:GetAttribute(attrWebhookDebounce)) == nil then player:SetAttribute(attrWebhookDebounce, 3) end
 if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then player:SetAttribute(attrWebhookPingJson, encodePingMap({})) end
+if type(player:GetAttribute(attrWebhookRoleMapJson)) ~= "string" then player:SetAttribute(attrWebhookRoleMapJson, encodeRoleMap({})) end
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
 
@@ -519,12 +561,7 @@ local function computeActivityStatus(): string
 end
 
 local function getCurrentBiomeDisplay(): string
-	local fromAttr = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent))
-	if fromAttr then
-		return fromAttr
-	end
-	local gEnv = getEnv()
-	return normalizeBiomeName(gEnv.__LAST_RPC_BIOME or gEnv.__FISH_LAST_RPC_BIOME) or "NORMAL"
+	return normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "NORMAL"
 end
 
 local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsLabel, homeStatsLabel, homeWebhookLabel
@@ -537,6 +574,8 @@ end
 
 local function refreshHomeStatus()
 	local biomeText = getCurrentBiomeDisplay()
+	local scanOn = player:GetAttribute(attrBiomeScanEnabled) ~= false and "ON" or "OFF"
+	local scanInterval = math.clamp(tonumber(player:GetAttribute(attrBiomeScanInterval)) or 3, 1, 10)
 	local activityText = computeActivityStatus()
 	local bagText = tostring(player:GetAttribute(attrBagStatus) or "0/0")
 	local bagLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0))
@@ -548,16 +587,17 @@ local function refreshHomeStatus()
 	local statsText = tostring(player:GetAttribute(attrCatchStats) or "Caught: 0 | Fail: 0")
 	local lastAct = tostring(player:GetAttribute(attrLastActivity) or "-")
 	local hasWebhook = tostring(player:GetAttribute(attrWebhookUrl) or "") ~= ""
+	local hasPsLink = tostring(player:GetAttribute(attrPrivateServerLink) or "") ~= ""
 	local jobShort = tostring(game.JobId)
 	if #jobShort > 12 then jobShort = jobShort:sub(1, 12) .. "..." end
 
-	setLabelSafe(homeBiomeLabel, "Biome: " .. biomeText)
+	setLabelSafe(homeBiomeLabel, string.format("Biome: %s (Scan: %s %ds)", biomeText, scanOn, scanInterval))
 	setLabelSafe(homeActivityLabel, "Activity Status: " .. activityText .. " (" .. lastAct .. ")")
 	setLabelSafe(homeBagLabel, "Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game"))
 	setLabelSafe(homeSpotLabel, "Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount))
 	setLabelSafe(homeFlagsLabel, string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn))
 	setLabelSafe(homeStatsLabel, "Session: " .. statsText .. " | Uptime: " .. fmtElapsed())
-	setLabelSafe(homeWebhookLabel, "Webhook: " .. (hasWebhook and "Configured" or "Not Set") .. " | Job: " .. (jobShort ~= "" and jobShort or "Studio"))
+	setLabelSafe(homeWebhookLabel, string.format("Webhook: %s | PS: %s | Job: %s", hasWebhook and "OK" or "No", hasPsLink and "OK" or "No", jobShort ~= "" and jobShort or "Studio"))
 end
 
 local scanSignalConn = nil
@@ -575,13 +615,13 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local miscTab = rayfieldWindow:CreateTab("Misc", 4483362458)
 	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook", 4483362458)
 
-	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL")
+	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL (Scan: ON 3s)")
 	homeActivityLabel = homeTab:CreateLabel("Activity Status: Fishing")
 	homeBagLabel = homeTab:CreateLabel("Bag / Limit: 0/0 | Cap: Game")
 	homeSpotLabel = homeTab:CreateLabel("Spot: Auto (Saved First) | Saved: 0")
 	homeFlagsLabel = homeTab:CreateLabel("AutoFish: ON | AutoSell: OFF | AutoExec: ON")
 	homeStatsLabel = homeTab:CreateLabel("Session: Caught: 0 | Fail: 0 | Uptime: 0.00s")
-	homeWebhookLabel = homeTab:CreateLabel("Webhook: Not Set | Job: -")
+	homeWebhookLabel = homeTab:CreateLabel("Webhook: No | PS: No | Job: -")
 
 	homeTab:CreateButton({
 		Name = "Force Sell Now",
@@ -683,6 +723,30 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateToggle({
+		Name = "Biome UI Scan",
+		CurrentValue = player:GetAttribute(attrBiomeScanEnabled) ~= false,
+		Flag = "BiomeScanEnabled",
+		Callback = function(val)
+			player:SetAttribute(attrBiomeScanEnabled, val == true)
+			refreshHomeStatus()
+		end,
+	})
+
+	miscTab:CreateSlider({
+		Name = "Biome UI Scan Interval (sec)",
+		Range = { 1, 10 },
+		Increment = 1,
+		Suffix = "s",
+		CurrentValue = math.clamp(tonumber(player:GetAttribute(attrBiomeScanInterval)) or 3, 1, 10),
+		Flag = "BiomeScanInterval",
+		Callback = function(val)
+			local sec = math.clamp(math.floor(tonumber(val) or 3), 1, 10)
+			player:SetAttribute(attrBiomeScanInterval, sec)
+			refreshHomeStatus()
+		end,
+	})
+
+	miscTab:CreateToggle({
 		Name = "AutoExec on Teleport",
 		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
 		Flag = "AutoExecEnabled",
@@ -717,13 +781,14 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	webhookTab:CreateInput({
-		Name = "Ping Role ID (for Role mode)",
-		CurrentValue = tostring(player:GetAttribute(attrWebhookRoleId) or ""),
-		PlaceholderText = "e.g. 123456789012345678",
+		Name = "Private Server Link",
+		CurrentValue = tostring(player:GetAttribute(attrPrivateServerLink) or ""),
+		PlaceholderText = "https://www.roblox.com/share?code=...&type=Server",
 		RemoveTextAfterFocusLost = false,
-		Flag = "BiomeWebhookRoleId",
+		Flag = "BiomePrivateServerLink",
 		Callback = function(text)
-			player:SetAttribute(attrWebhookRoleId, tostring(text or ""):gsub("%D", ""))
+			player:SetAttribute(attrPrivateServerLink, tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+			refreshHomeStatus()
 		end,
 	})
 
@@ -740,21 +805,37 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
+	local roleMap = decodeRoleMap(player:GetAttribute(attrWebhookRoleMapJson))
+
 	for _, biomeName in ipairs(BIOME_LIST) do
+		local safeKey = biomeName:gsub("%s+", "_")
 		local curMode = normalizePingMode(pingMap[biomeName])
-		local displayName = biomeName:gsub("_", " ")
+		local curRole = tostring(roleMap[biomeName] or "")
+
 		webhookTab:CreateDropdown({
-			Name = displayName .. " Ping",
+			Name = biomeName .. " Ping",
 			Options = PING_MODES,
 			CurrentOption = { curMode },
 			MultipleOptions = false,
-			Flag = "BiomePing_" .. biomeName,
+			Flag = "BiomePing_" .. safeKey,
 			Callback = function(selected)
 				local chosen = "Disable"
 				if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
 				elseif type(selected) == "string" and selected ~= "" then chosen = selected end
 				pingMap[biomeName] = normalizePingMode(chosen)
 				player:SetAttribute(attrWebhookPingJson, encodePingMap(pingMap))
+			end,
+		})
+
+		webhookTab:CreateInput({
+			Name = biomeName .. " Role ID",
+			CurrentValue = curRole,
+			PlaceholderText = "Role ID for " .. biomeName,
+			RemoveTextAfterFocusLost = false,
+			Flag = "BiomeRole_" .. safeKey,
+			Callback = function(text)
+				roleMap[biomeName] = tostring(text or ""):gsub("%D", "")
+				player:SetAttribute(attrWebhookRoleMapJson, encodeRoleMap(roleMap))
 			end,
 		})
 	end
@@ -823,73 +904,67 @@ else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
 end
 
--- Branch A (Independent): Biome RPC Hook (Actor) + Discord Webhook Watcher
+-- Branch A (Independent): Toggleable UI Biome Scanner (1-10s) + Direct Transition Webhook Watcher
 task.spawn(function()
-	local okHook, hookErr = pcall(function()
-		local payloadCode = [[
-			local Players = game:GetService("Players")
-			local localPlr = Players.LocalPlayer
-			local okMod, mod = pcall(function()
-				local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
-				return m and m:FindFirstChild("BloxstrapRPC")
-			end)
-			if not okMod or not mod or not mod:IsA("ModuleScript") then
-				return
-			end
-			local okReq, rpc = pcall(require, mod)
-			if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then
-				return
-			end
-			local gEnv = (type(getgenv) == "function" and getgenv()) or _G
-			if type(hookfunction) == "function" and not gEnv.__RPC_ACTOR_HOOKED then
-				gEnv.__RPC_ACTOR_HOOKED = true
-				local orig
-				orig = hookfunction(rpc.SetRichPresence, function(payload)
-					local data = type(payload) == "table" and (type(payload.data) == "table" and payload.data or payload) or nil
-					local large = data and (type(data.largeImage) == "table" and data.largeImage or payload.largeImage) or nil
-					local hover = large and large.hoverText
-					if type(hover) == "string" and hover ~= "" then
-						gEnv.__LAST_RPC_BIOME = hover
-						gEnv.__FISH_LAST_RPC_BIOME = hover
-						if localPlr then
-							pcall(function()
-								localPlr:SetAttribute("__FishCurrentBiome", hover)
-								localPlr:SetAttribute("__FishBiomeSeq", (tonumber(localPlr:GetAttribute("__FishBiomeSeq")) or 0) + 1)
-							end)
-						end
-					end
-					return orig(payload)
-				end)
-			end
-		]]
+	local cachedContainer: Instance? = nil
 
-		local runActorFn = getExecFn("run_on_actor")
-		if runActorFn then
-			for _, actor in ipairs(getActorsList()) do
-				pcall(runActorFn, actor, payloadCode)
+	local function countDirectTextLabels(inst: Instance): number
+		local n = 0
+		for _, child in ipairs(inst:GetChildren()) do
+			if child:IsA("TextLabel") then
+				n += 1
 			end
 		end
-	end)
-	if not okHook then
-		warn("[biome hook]", hookErr)
+		return n
 	end
 
-	local gEnv = getEnv()
+	local function findBiomeContainer(root: Instance, depth: number?): Instance?
+		local d = depth or 0
+		if d > 10 then return nil end
+		for _, child in ipairs(root:GetChildren()) do
+			if child:IsA("TextLabel") and countDirectTextLabels(child) >= 2 then
+				return child
+			end
+			local deeper = findBiomeContainer(child, d + 1)
+			if deeper then
+				return deeper
+			end
+		end
+		return nil
+	end
+
+	local function scanUiBiome(): string?
+		local playerGui = player:FindFirstChildOfClass("PlayerGui")
+		if not playerGui then return nil end
+
+		if cachedContainer and (not cachedContainer.Parent or countDirectTextLabels(cachedContainer) < 2) then
+			cachedContainer = nil
+		end
+		if not cachedContainer then
+			cachedContainer = findBiomeContainer(playerGui, 0)
+		end
+		if not cachedContainer then return nil end
+
+		for _, child in ipairs(cachedContainer:GetChildren()) do
+			if child:IsA("TextLabel") then
+				local biome = normalizeBiomeName(child.Text)
+				if biome then
+					return biome
+				end
+			end
+		end
+		return nil
+	end
+
 	local lastBiomeState = nil
 	local lastSendAt = 0
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 
-	local function readLiveBiome(): string?
-		local fromAttr = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent))
-		if fromAttr then
-			return fromAttr
-		end
-		return normalizeBiomeName(gEnv.__LAST_RPC_BIOME or gEnv.__FISH_LAST_RPC_BIOME)
-	end
-
-	local function buildMention(biomeName: string, roleId: string): (string, table)
+	local function buildMention(biomeName: string): (string, table)
 		local pMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
+		local rMap = decodeRoleMap(player:GetAttribute(attrWebhookRoleMapJson))
 		local mode = normalizePingMode(pMap[biomeName])
+		local roleId = tostring(rMap[biomeName] or ""):gsub("%D", "")
 		if mode == "Everyone" then
 			return "@everyone", { parse = { "everyone" } }
 		end
@@ -910,28 +985,36 @@ task.spawn(function()
 		if not isTest and (now - lastSendAt < debounceSec) then return end
 		lastSendAt = now
 
-		local roleId = tostring(player:GetAttribute(attrWebhookRoleId) or ""):gsub("%D", "")
+		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		local content, allowedMentions = "", { parse = {} }
 		local title, color = "", 0x5865F2
 
 		if kind == "spawn" then
-			content, allowedMentions = buildMention(currBiome, roleId)
-			title = "Biome Spawned: " .. currBiome:gsub("_", " ")
+			content, allowedMentions = buildMention(currBiome)
+			title = "># Biome Started: " .. currBiome
 			color = 0x57F287
 		elseif kind == "ended" then
-			title = "Biome Ended: " .. prevBiome:gsub("_", " ")
+			title = "># Biome Ended: " .. prevBiome
 			color = 0xED4245
 		else
-			title = string.format("Biome Webhook Test (%s)", currBiome:gsub("_", " "))
+			content, allowedMentions = buildMention(currBiome)
+			title = string.format("Biome Webhook Test (%s)", currBiome)
+		end
+
+		local fields = {
+			{ name = "JobId", value = tostring(game.JobId), inline = true },
+		}
+		if psLink ~= "" then
+			table.insert(fields, { name = "Private Server", value = psLink, inline = false })
 		end
 
 		local body = HttpService:JSONEncode({
 			content = content,
 			embeds = {{
 				title = title,
-				description = string.format("**%s** -> **%s**", prevBiome:gsub("_", " "), currBiome:gsub("_", " ")),
+				description = string.format("%s -> %s", prevBiome, currBiome),
 				color = color,
-				fields = {{ name = "JobId", value = tostring(game.JobId), inline = true }},
+				fields = fields,
 				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 			}},
 			allowed_mentions = allowedMentions,
@@ -952,29 +1035,36 @@ task.spawn(function()
 			local testReq = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 			if testReq ~= lastTestSeen then
 				lastTestSeen = testReq
-				local sample = readLiveBiome() or "DREAMSPACE"
+				local sample = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "WINDY"
 				dispatchWebhook("test", "NORMAL", sample, true)
 			end
 
-			local curr = readLiveBiome()
-			if curr and KNOWN_BIOMES[curr] then
-				if lastBiomeState == nil then
-					lastBiomeState = curr
-				elseif curr ~= lastBiomeState then
-					local prev = lastBiomeState
-					lastBiomeState = curr
-					if prev == "NORMAL" and curr ~= "NORMAL" then
-						dispatchWebhook("spawn", prev, curr, false)
-					elseif prev ~= "NORMAL" and curr == "NORMAL" then
-						dispatchWebhook("ended", prev, curr, false)
+			if player:GetAttribute(attrBiomeScanEnabled) ~= false then
+				local curr = scanUiBiome()
+				if curr and KNOWN_BIOMES[curr] then
+					if curr ~= normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) then
+						player:SetAttribute(attrBiomeCurrent, curr)
+						player:SetAttribute(attrBiomeSeq, (tonumber(player:GetAttribute(attrBiomeSeq)) or 0) + 1)
+					end
+					if lastBiomeState == nil then
+						lastBiomeState = curr
+					elseif curr ~= lastBiomeState then
+						local prev = lastBiomeState
+						lastBiomeState = curr
+						if curr ~= "NORMAL" then
+							dispatchWebhook("spawn", prev, curr, false)
+						else
+							dispatchWebhook("ended", prev, curr, false)
+						end
 					end
 				end
 			end
 		end)
 		if not okLoop then
-			warn("[biome watcher]", loopErr)
+			warn("[biome scanner]", loopErr)
 		end
-		task.wait(0.75)
+		local interval = math.clamp(tonumber(player:GetAttribute(attrBiomeScanInterval)) or 3, 1, 10)
+		task.wait(interval)
 	end
 end)
 
