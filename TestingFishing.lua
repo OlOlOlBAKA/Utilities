@@ -309,9 +309,9 @@ end
 local scanSignalConn = nil
 if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "function" then
 	rayfieldWindow = Rayfield:CreateWindow({
-		Name = "Mobile Macro",
-		LoadingTitle = "Mobile Macro Loading...",
-		LoadingSubtitle = "Checking Configuration...",
+		Name = "AutoFish",
+		LoadingTitle = "AutoFish",
+		LoadingSubtitle = "Rayfield Config",
 		ConfigurationSaving = {
 			Enabled = true,
 			FolderName = "AutoFishConfig",
@@ -323,7 +323,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local mainTab = rayfieldWindow:CreateTab("Main", 4483362458)
 
 	mainTab:CreateToggle({
-		Name = "Auto Fish",
+		Name = "AutoFish",
 		CurrentValue = player:GetAttribute(attrEnabled) ~= false,
 		Flag = "AutoFishEnabled",
 		Callback = function(val)
@@ -336,7 +336,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	mainTab:CreateToggle({
-		Name = "Auto Sell",
+		Name = "AutoSell",
 		CurrentValue = player:GetAttribute(attrAutoSell) == true,
 		Flag = "AutoSellEnabled",
 		Callback = function(val)
@@ -345,7 +345,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	mainTab:CreateToggle({
-		Name = "Auto Execute",
+		Name = "AutoExec on Teleport",
 		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
 		Flag = "AutoExecEnabled",
 		Callback = function(val)
@@ -398,7 +398,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Name = "Remove Selected Spot",
 		Callback = function()
 			if currentDropdownSelection == "" or currentDropdownSelection == "Auto (Saved First)" then
-				notifyRayfield("Spot Manager", "เลือกจุดที่เซฟไว้ก่อนถึงจะลบได้", 3)
+				notifyRayfield("Spot Manager", "Select a saved spot before removing.", 3)
 				return
 			end
 			local list = decodeStringList(player:GetAttribute(attrSavedSpots))
@@ -414,7 +414,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			if removed then
 				player:SetAttribute(attrSavedSpots, encodeStringList(nextList))
 				refreshSpotDropdown("Auto (Saved First)")
-				notifyRayfield("Spot Manager", "ลบจุดออกแล้ว", 3)
+				notifyRayfield("Spot Manager", "Removed saved spot.", 3)
 			end
 		end,
 	})
@@ -439,7 +439,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		local msg = tostring(player:GetAttribute(attrScanMsg) or "")
 
 		if not okScan or spotId == "" then
-			notifyRayfield("Fishing Spot", msg ~= "" and msg or "ไม่พบจุดตกปลาในระยะ 20 studs", 4)
+			notifyRayfield("Fishing Spot", msg ~= "" and msg or "No fishing spot found within 20 studs.", 4)
 			return
 		end
 
@@ -453,14 +453,14 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end
 		if exists then
 			refreshSpotDropdown(spotId)
-			notifyRayfield("Fishing Spot", "จุดนี้ถูกเซฟไว้แล้ว: " .. spotId, 3)
+			notifyRayfield("Fishing Spot", "Spot already saved: " .. spotId, 3)
 			return
 		end
 
 		table.insert(list, spotId)
 		player:SetAttribute(attrSavedSpots, encodeStringList(list))
 		refreshSpotDropdown(spotId)
-		notifyRayfield("Fishing Spot", "เซฟจุดใหม่แล้ว: " .. spotId, 3)
+		notifyRayfield("Fishing Spot", "Saved new spot: " .. spotId, 3)
 	end)
 else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
@@ -805,62 +805,6 @@ run_on_actor(actor, [==[
 			logStage("Character+HRP", cStart)
 		end
 		return character, humanoid, root
-	end
-
-	local lastResetRequestClock = 0
-	local function requestGameReset()
-		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
-			local ok = pcall(function()
-				GlobalPacket.ResetCharacter.send()
-			end)
-			return ok
-		end
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hum.Health = 0
-			return true
-		end
-		return false
-	end
-
-	local function tryResetCharacterForDistance(goal: Vector3, reason: string?): boolean
-		if not running() or isSelling then return false end
-		local oldChar, humanoid, root = getCharacter()
-		if not root or not root.Parent or humanoid.Health <= 0 then return false end
-
-		local dist = (root.Position - goal).Magnitude
-		if dist <= config.spotResetDistance then return false end
-
-		local nowServer = workspace:GetServerTimeNow()
-		if resetCooldownUntil > nowServer then
-			return false
-		end
-		if os.clock() - lastResetRequestClock < 4 then
-			return false
-		end
-
-		lastResetRequestClock = os.clock()
-		pathCtrl.stop()
-		setMiniActive(false)
-		warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
-
-		if requestGameReset() then
-			local deadline = os.clock() + 4.5
-			while running() and os.clock() < deadline do
-				local curChar = player.Character
-				if curChar and curChar ~= oldChar and curChar.Parent then
-					local curHum = curChar:FindFirstChildOfClass("Humanoid")
-					local curRoot = curChar:FindFirstChild("HumanoidRootPart") :: BasePart?
-					if curHum and curRoot and curHum.Health > 0 then
-						break
-					end
-				end
-				task.wait(0.08)
-			end
-			return true
-		end
-		return false
 	end
 
 	local function waitForFishingSystemsReadyNoTimeout()
@@ -1264,6 +1208,62 @@ run_on_actor(actor, [==[
 	local reelInput = createReelInput()
 	onCleanup(pathCtrl.destroy)
 
+	local lastResetRequestClock = 0
+	local function requestGameReset()
+		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
+			local ok = pcall(function()
+				GlobalPacket.ResetCharacter.send()
+			end)
+			return ok
+		end
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.Health = 0
+			return true
+		end
+		return false
+	end
+
+	local function tryResetCharacterForDistance(goal: Vector3, reason: string?): boolean
+		if not running() or isSelling then return false end
+		local oldChar, humanoid, root = getCharacter()
+		if not root or not root.Parent or humanoid.Health <= 0 then return false end
+
+		local dist = (root.Position - goal).Magnitude
+		if dist <= config.spotResetDistance then return false end
+
+		local nowServer = workspace:GetServerTimeNow()
+		if resetCooldownUntil > nowServer then
+			return false
+		end
+		if os.clock() - lastResetRequestClock < 4 then
+			return false
+		end
+
+		lastResetRequestClock = os.clock()
+		pathCtrl.stop()
+		setMiniActive(false)
+		warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
+
+		if requestGameReset() then
+			local deadline = os.clock() + 4.5
+			while running() and os.clock() < deadline do
+				local curChar = player.Character
+				if curChar and curChar ~= oldChar and curChar.Parent then
+					local curHum = curChar:FindFirstChildOfClass("Humanoid")
+					local curRoot = curChar:FindFirstChild("HumanoidRootPart") :: BasePart?
+					if curHum and curRoot and curHum.Health > 0 then
+						break
+					end
+				end
+				task.wait(0.08)
+			end
+			return true
+		end
+		return false
+	end
+
 	local function findSellFishChoice(): TextButton?
 		local pGui = player:FindFirstChildOfClass("PlayerGui")
 		if not pGui then return nil end
@@ -1649,7 +1649,7 @@ run_on_actor(actor, [==[
 		if not root or not root.Parent then
 			player:SetAttribute(attrScanOk, false)
 			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "ไม่พบตัวละครสำหรับเช็กตำแหน่ง")
+			player:SetAttribute(attrScanMsg, "Character not found to check position.")
 			player:SetAttribute(attrScanSeq, scanResultSeq)
 			return
 		end
@@ -1658,7 +1658,7 @@ run_on_actor(actor, [==[
 		if not spot then
 			player:SetAttribute(attrScanOk, false)
 			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "ไม่พบจุดตกปลาในระยะ 20 studs")
+			player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs.")
 			player:SetAttribute(attrScanSeq, scanResultSeq)
 			return
 		end
@@ -1667,14 +1667,14 @@ run_on_actor(actor, [==[
 		if spotId == "" then
 			player:SetAttribute(attrScanOk, false)
 			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "จุดใกล้สุดไม่มี spotId")
+			player:SetAttribute(attrScanMsg, "Nearest spot has no spotId.")
 			player:SetAttribute(attrScanSeq, scanResultSeq)
 			return
 		end
 
 		player:SetAttribute(attrScanOk, true)
 		player:SetAttribute(attrScanSpotId, spotId)
-		player:SetAttribute(attrScanMsg, string.format("พบ %s (%.1f studs)", spotId, dist))
+		player:SetAttribute(attrScanMsg, string.format("Found %s (%.1f studs)", spotId, dist))
 		player:SetAttribute(attrScanSeq, scanResultSeq)
 	end))
 	onCleanup(function() pcall(function() scanConn:Disconnect() end) end)
@@ -1683,9 +1683,27 @@ run_on_actor(actor, [==[
 	waitForFishingSystemsReadyNoTimeout()
 
 	local currentSpot: Model? = nil
+	local spotDirty = false
+
+	track(player:GetAttributeChangedSignal(attrSelectedSpot):Connect(function()
+		spotDirty = true
+		pathCtrl.stop()
+	end))
+	track(player:GetAttributeChangedSignal(attrSavedSpots):Connect(function()
+		spotDirty = true
+		pathCtrl.stop()
+	end))
+	track(player:GetAttributeChangedSignal(attrEnabled):Connect(function()
+		if isEnabled() then
+			spotDirty = true
+		else
+			pathCtrl.stop()
+		end
+	end))
+
 	local catches, failures, consecutiveFailures = 0, 0, 0
 	logStage("ReadyToStart")
-	print("[auto fish] ready (Saved-First Spot + Rayfield Config + Fast Reset + NavOnly Sell)")
+	print("[auto fish] ready (Saved-First Spot + Dirty Reset + English Notify + NavOnly Sell)")
 
 	do
 		local initCount, initCap = getBagStats()
@@ -1717,7 +1735,8 @@ run_on_actor(actor, [==[
 		end
 
 		local _, _, root = getCharacter()
-		if not isSpotUsable(currentSpot) then
+		if spotDirty or not isSpotUsable(currentSpot) then
+			spotDirty = false
 			currentSpot = getPreferredSpot(root.Position)
 		end
 
@@ -1733,7 +1752,7 @@ run_on_actor(actor, [==[
 		end
 
 		if (root.Position - goal).Magnitude > config.spotLeashDistance then
-			local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return not isSpotUsable(spot) end)
+			local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) end)
 			if not running() then continue end
 			if not ok then
 				if reason == "invalid" then blacklistSpot(spotId); currentSpot = nil end
