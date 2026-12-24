@@ -93,7 +93,7 @@ local attrLastActivity = "__FishLastActivityText"
 local sessionKey = "__OvernightAutoFish"
 
 local BIOME_LIST = {
-	"NORMAL", "WINDY", "SNOWY", "RAINY", "SANDSTORM", "HELL", "STARFALL", "HEAVEN",
+	"NORMAL", "WINDY", "SNOWY", "RAINY", "SAND STORM", "HELL", "STARFALL", "HEAVEN",
 	"LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
 	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST",
 }
