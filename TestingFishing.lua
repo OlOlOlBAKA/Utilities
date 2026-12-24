@@ -64,7 +64,70 @@ local attrScanSpotId = "__FishScanResultSpotId"
 local attrScanMsg = "__FishScanResultMsg"
 local attrSavedSpots = "__FishSavedSpotsJson"
 local attrSelectedSpot = "__FishSelectedSpot"
+local attrForceSellReq = "__FishForceSellReq"
+local attrWebhookUrl = "__FishBiomeWebhookUrl"
+local attrWebhookRoleId = "__FishBiomeWebhookRoleId"
+local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
+local attrWebhookPingJson = "__FishBiomeWebhookPingJson"
+local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
+local attrBagStatus = "__FishBagStatusText"
+local attrCatchStats = "__FishCatchStatsText"
+local attrLastActivity = "__FishLastActivityText"
 local sessionKey = "__OvernightAutoFish"
+
+local BIOME_LIST = {
+	"NORMAL",
+	"WINDY",
+	"SNOWY",
+	"RAINY",
+	"SANDSTORM",
+	"HELL",
+	"STARFALL",
+	"HEAVEN",
+	"LOST_FOREST",
+	"LOST FOREST",
+	"CORRUPTION",
+	"NULL",
+	"GLITCHED",
+	"DREAMSPACE",
+	"CYBERSPACE",
+	"SINGULARITY",
+	"THE_RADIANT_FOREST",
+	"THE RADIANT FOREST",
+}
+
+local KNOWN_BIOMES = {}
+for _, name in ipairs(BIOME_LIST) do
+	KNOWN_BIOMES[name] = true
+end
+
+local PING_MODES = { "Disable", "Role", "Everyone" }
+
+local function normalizeBiomeName(raw: any): string?
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local s = raw:match("^%[%s*(.-)%s*%]$") or raw
+	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper()
+	if s == "" then
+		return nil
+	end
+	if s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
+		return "GLITCHED"
+	end
+	return s
+end
+
+local function normalizePingMode(raw: any): string
+	local low = tostring(raw or "Disable"):lower()
+	if low == "everyone" then
+		return "Everyone"
+	end
+	if low == "role" then
+		return "Role"
+	end
+	return "Disable"
+end
 
 local function decodeStringList(raw: any): { string }
 	if type(raw) ~= "string" or raw == "" then
@@ -102,6 +165,98 @@ local function encodeStringList(list: { string }): string
 		return HttpService:JSONEncode(clean)
 	end)
 	return ok and encoded or "[]"
+end
+
+local function decodePingMap(raw: any): { [string]: string }
+	local map = {}
+	for _, b in ipairs(BIOME_LIST) do
+		map[b] = "Disable"
+	end
+	if type(raw) ~= "string" or raw == "" then
+		return map
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if ok and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			local normKey = normalizeBiomeName(k)
+			if normKey and KNOWN_BIOMES[normKey] then
+				map[normKey] = normalizePingMode(v)
+			end
+		end
+	end
+	return map
+end
+
+local function encodePingMap(map: { [string]: string }): string
+	local clean = {}
+	for _, b in ipairs(BIOME_LIST) do
+		clean[b] = normalizePingMode(map[b])
+	end
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode(clean)
+	end)
+	return ok and encoded or "{}"
+end
+
+local function getPersistentStoreFolder(): string
+	return "AutoFishConfig"
+end
+
+local function saveSpotsFile(list: { string }, selectedSpot: string)
+	if type(writefile) ~= "function" then
+		return
+	end
+	pcall(function()
+		if type(makefolder) == "function" and not (type(isfolder) == "function" and isfolder(getPersistentStoreFolder())) then
+			makefolder(getPersistentStoreFolder())
+		end
+		writefile(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
+			spots = list,
+			selected = selectedSpot,
+		}))
+	end)
+end
+
+local function loadSpotsFile(): ({ string }, string?)
+	if type(readfile) ~= "function" or type(isfile) ~= "function" then
+		return {}, nil
+	end
+	local path = getPersistentStoreFolder() .. "/SavedSpots.json"
+	if not isfile(path) then
+		return {}, nil
+	end
+	local ok, raw = pcall(readfile, path)
+	if not ok or type(raw) ~= "string" or raw == "" then
+		return {}, nil
+	end
+	local okDec, data = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not okDec or type(data) ~= "table" then
+		return {}, nil
+	end
+	local list = decodeStringList(HttpService:JSONEncode(data.spots or {}))
+	local selected = type(data.selected) == "string" and data.selected or nil
+	return list, selected
+end
+
+local function httpPostJson(url: string, body: string)
+	local req = (type(request) == "function" and request)
+		or (type(http_request) == "function" and http_request)
+		or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+	if req then
+		return pcall(req, {
+			Url = url,
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = body,
+		})
+	end
+	return pcall(function()
+		HttpService:PostAsync(url, body, Enum.HttpContentType.ApplicationJson)
+	end)
 end
 
 local function armHostQueueOnTeleport(enabledFlag: boolean)
@@ -186,11 +341,30 @@ local function createVimReelInput()
 	end
 end
 
-local function findActor(name: string)
-	if type(get_actors) ~= "function" then
-		return nil, "get_actors missing"
+local function getActorsList()
+	if type(getallactors) == "function" then
+		local ok, list = pcall(getallactors)
+		if ok and type(list) == "table" then
+			return list
+		end
 	end
-	for _, v in ipairs(get_actors()) do
+	if type(get_actors) == "function" then
+		local ok, list = pcall(get_actors)
+		if ok and type(list) == "table" then
+			return list
+		end
+	end
+	if type(getactors) == "function" then
+		local ok, list = pcall(getactors)
+		if ok and type(list) == "table" then
+			return list
+		end
+	end
+	return {}
+end
+
+local function findActor(name: string)
+	for _, v in ipairs(getActorsList()) do
 		if v.Name == name then
 			return v
 		end
@@ -232,6 +406,18 @@ player:SetAttribute(attrScanSeq, 0)
 player:SetAttribute(attrScanOk, false)
 player:SetAttribute(attrScanSpotId, "")
 player:SetAttribute(attrScanMsg, "")
+player:SetAttribute(attrForceSellReq, 0)
+player:SetAttribute(attrWebhookTestReq, 0)
+
+if type(player:GetAttribute(attrBagStatus)) ~= "string" then
+	player:SetAttribute(attrBagStatus, "0/0")
+end
+if type(player:GetAttribute(attrCatchStats)) ~= "string" then
+	player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
+end
+if type(player:GetAttribute(attrLastActivity)) ~= "string" then
+	player:SetAttribute(attrLastActivity, "Starting")
+end
 if player:GetAttribute(attrAutoExec) == nil then
 	player:SetAttribute(attrAutoExec, true)
 end
@@ -242,10 +428,26 @@ if player:GetAttribute(attrBagMaxLimit) == nil then
 	player:SetAttribute(attrBagMaxLimit, 0)
 end
 if type(player:GetAttribute(attrSavedSpots)) ~= "string" then
-	player:SetAttribute(attrSavedSpots, "[]")
+	local fileSpots, fileSelected = loadSpotsFile()
+	player:SetAttribute(attrSavedSpots, encodeStringList(fileSpots))
+	if fileSelected and fileSelected ~= "" then
+		player:SetAttribute(attrSelectedSpot, fileSelected)
+	end
 end
 if type(player:GetAttribute(attrSelectedSpot)) ~= "string" then
 	player:SetAttribute(attrSelectedSpot, "Auto (Saved First)")
+end
+if type(player:GetAttribute(attrWebhookUrl)) ~= "string" then
+	player:SetAttribute(attrWebhookUrl, "")
+end
+if type(player:GetAttribute(attrWebhookRoleId)) ~= "string" then
+	player:SetAttribute(attrWebhookRoleId, "")
+end
+if tonumber(player:GetAttribute(attrWebhookDebounce)) == nil then
+	player:SetAttribute(attrWebhookDebounce, 3)
+end
+if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then
+	player:SetAttribute(attrWebhookPingJson, encodePingMap({}))
 end
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
@@ -300,9 +502,66 @@ local function refreshSpotDropdown(selectTarget: string?)
 	end
 	currentDropdownSelection = target
 	player:SetAttribute(attrSelectedSpot, target)
+	saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), target)
 	pcall(function()
 		spotDropdown:Refresh(options, true)
 		spotDropdown:Set({ target })
+	end)
+end
+
+local function computeActivityStatus(): string
+	if player:GetAttribute(attrSelling) == true then
+		return "Selling"
+	end
+	if player:GetAttribute(attrEnabled) ~= true then
+		return "Paused"
+	end
+	if player:GetAttribute(attrActive) == true then
+		return "Fishing (Minigame)"
+	end
+	return "Fishing"
+end
+
+local function getCurrentBiomeDisplay(): string
+	local gEnv = type(getgenv) == "function" and getgenv() or _G
+	local norm = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME)
+	return norm or "NORMAL"
+end
+
+local homeBiomeLabel = nil
+local homeActivityLabel = nil
+local homeBagLabel = nil
+local homeSpotLabel = nil
+local homeFlagsLabel = nil
+local homeStatsLabel = nil
+local homeWebhookLabel = nil
+
+local function refreshHomeStatus()
+	local biomeText = getCurrentBiomeDisplay()
+	local activityText = computeActivityStatus()
+	local bagText = tostring(player:GetAttribute(attrBagStatus) or "0/0")
+	local bagLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0))
+	local savedCount = #decodeStringList(player:GetAttribute(attrSavedSpots))
+	local selectedSpot = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+	local autoFishOn = player:GetAttribute(attrEnabled) == true and "ON" or "OFF"
+	local autoSellOn = player:GetAttribute(attrAutoSell) == true and "ON" or "OFF"
+	local autoExecOn = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
+	local statsText = tostring(player:GetAttribute(attrCatchStats) or "Caught: 0 | Fail: 0")
+	local lastAct = tostring(player:GetAttribute(attrLastActivity) or "-")
+	local hasWebhook = tostring(player:GetAttribute(attrWebhookUrl) or "") ~= ""
+	local jobShort = tostring(game.JobId)
+	if #jobShort > 12 then
+		jobShort = jobShort:sub(1, 12) .. "..."
+	end
+
+	pcall(function()
+		if homeBiomeLabel then homeBiomeLabel:Set("Biome: " .. biomeText) end
+		if homeActivityLabel then homeActivityLabel:Set("Activity Status: " .. activityText .. " (" .. lastAct .. ")") end
+		if homeBagLabel then homeBagLabel:Set("Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game")) end
+		if homeSpotLabel then homeSpotLabel:Set("Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount)) end
+		if homeFlagsLabel then homeFlagsLabel:Set(string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn)) end
+		if homeStatsLabel then homeStatsLabel:Set("Session: " .. statsText .. " | Uptime: " .. fmtElapsed()) end
+		if homeWebhookLabel then homeWebhookLabel:Set("Webhook: " .. (hasWebhook and "Configured" or "Not Set") .. " | Job: " .. (jobShort ~= "" and jobShort or "Studio")) end
 	end)
 end
 
@@ -320,7 +579,35 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		KeySystem = false,
 	})
 
+	local homeTab = rayfieldWindow:CreateTab("Home", 4483362458)
 	local mainTab = rayfieldWindow:CreateTab("Main", 4483362458)
+	local miscTab = rayfieldWindow:CreateTab("Misc", 4483362458)
+	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook", 4483362458)
+
+	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL")
+	homeActivityLabel = homeTab:CreateLabel("Activity Status: Fishing")
+	homeBagLabel = homeTab:CreateLabel("Bag / Limit: 0/0 | Cap: Game")
+	homeSpotLabel = homeTab:CreateLabel("Spot: Auto (Saved First) | Saved: 0")
+	homeFlagsLabel = homeTab:CreateLabel("AutoFish: ON | AutoSell: OFF | AutoExec: ON")
+	homeStatsLabel = homeTab:CreateLabel("Session: Caught: 0 | Fail: 0 | Uptime: 0.00s")
+	homeWebhookLabel = homeTab:CreateLabel("Webhook: Not Set | Job: -")
+
+	homeTab:CreateButton({
+		Name = "Force Sell Now",
+		Callback = function()
+			player:SetAttribute(attrForceSellReq, (tonumber(player:GetAttribute(attrForceSellReq)) or 0) + 1)
+			refreshHomeStatus()
+			notifyRayfield("Home", "Force sell requested.", 3)
+		end,
+	})
+
+	homeTab:CreateButton({
+		Name = "Refresh Status Now",
+		Callback = function()
+			refreshHomeStatus()
+			notifyRayfield("Home", "Status refreshed.", 2)
+		end,
+	})
 
 	mainTab:CreateToggle({
 		Name = "AutoFish",
@@ -332,6 +619,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			if not state then
 				player:SetAttribute(attrActive, false)
 			end
+			refreshHomeStatus()
 		end,
 	})
 
@@ -341,18 +629,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Flag = "AutoSellEnabled",
 		Callback = function(val)
 			player:SetAttribute(attrAutoSell, val == true)
-		end,
-	})
-
-	mainTab:CreateToggle({
-		Name = "AutoExec on Teleport",
-		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
-		Flag = "AutoExecEnabled",
-		Callback = function(val)
-			local state = val == true
-			player:SetAttribute(attrAutoExec, state)
-			armHostQueueOnTeleport(state)
-			player:SetAttribute(attrQueueSync, (tonumber(player:GetAttribute(attrQueueSync)) or 0) + 1)
+			refreshHomeStatus()
 		end,
 	})
 
@@ -366,6 +643,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			local cleaned = tostring(text or ""):gsub("%D", "")
 			local num = math.max(0, math.floor(tonumber(cleaned) or 0))
 			player:SetAttribute(attrBagMaxLimit, num)
+			refreshHomeStatus()
 		end,
 	})
 
@@ -391,6 +669,8 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			end
 			currentDropdownSelection = chosen
 			player:SetAttribute(attrSelectedSpot, chosen)
+			saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), chosen)
+			refreshHomeStatus()
 		end,
 	})
 
@@ -412,10 +692,104 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 				end
 			end
 			if removed then
-				player:SetAttribute(attrSavedSpots, encodeStringList(nextList))
+				local encoded = encodeStringList(nextList)
+				player:SetAttribute(attrSavedSpots, encoded)
+				saveSpotsFile(nextList, "Auto (Saved First)")
 				refreshSpotDropdown("Auto (Saved First)")
+				refreshHomeStatus()
 				notifyRayfield("Spot Manager", "Removed saved spot.", 3)
 			end
+		end,
+	})
+
+	miscTab:CreateToggle({
+		Name = "AutoExec on Teleport",
+		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
+		Flag = "AutoExecEnabled",
+		Callback = function(val)
+			local state = val == true
+			player:SetAttribute(attrAutoExec, state)
+			armHostQueueOnTeleport(state)
+			player:SetAttribute(attrQueueSync, (tonumber(player:GetAttribute(attrQueueSync)) or 0) + 1)
+			refreshHomeStatus()
+		end,
+	})
+
+	miscTab:CreateButton({
+		Name = "Re-arm AutoExec Queue Now",
+		Callback = function()
+			local enabled = player:GetAttribute(attrAutoExec) ~= false
+			armHostQueueOnTeleport(enabled)
+			notifyRayfield("Misc", enabled and "Queued AutoExec for next teleport." or "AutoExec is OFF.", 3)
+		end,
+	})
+
+	webhookTab:CreateInput({
+		Name = "Discord Webhook URL",
+		CurrentValue = tostring(player:GetAttribute(attrWebhookUrl) or ""),
+		PlaceholderText = "https://discord.com/api/webhooks/...",
+		RemoveTextAfterFocusLost = false,
+		Flag = "BiomeWebhookUrl",
+		Callback = function(text)
+			player:SetAttribute(attrWebhookUrl, tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+			refreshHomeStatus()
+		end,
+	})
+
+	webhookTab:CreateInput({
+		Name = "Ping Role ID (for Role mode)",
+		CurrentValue = tostring(player:GetAttribute(attrWebhookRoleId) or ""),
+		PlaceholderText = "e.g. 123456789012345678",
+		RemoveTextAfterFocusLost = false,
+		Flag = "BiomeWebhookRoleId",
+		Callback = function(text)
+			player:SetAttribute(attrWebhookRoleId, tostring(text or ""):gsub("%D", ""))
+		end,
+	})
+
+	webhookTab:CreateInput({
+		Name = "Webhook Debounce (sec)",
+		CurrentValue = tostring(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3),
+		PlaceholderText = "3",
+		RemoveTextAfterFocusLost = false,
+		Flag = "BiomeWebhookDebounce",
+		Callback = function(text)
+			local num = tonumber(text) or 3
+			player:SetAttribute(attrWebhookDebounce, math.clamp(num, 0.5, 60))
+		end,
+	})
+
+	local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
+	local function setBiomePingMode(biomeName: string, mode: string)
+		pingMap[biomeName] = normalizePingMode(mode)
+		player:SetAttribute(attrWebhookPingJson, encodePingMap(pingMap))
+	end
+
+	for _, biomeName in ipairs(BIOME_LIST) do
+		local curMode = normalizePingMode(pingMap[biomeName])
+		webhookTab:CreateDropdown({
+			Name = biomeName .. " Ping",
+			Options = PING_MODES,
+			CurrentOption = { curMode },
+			MultipleOptions = false,
+			Flag = "BiomePing_" .. biomeName:gsub("%s+", "_"),
+			Callback = function(selected)
+				local chosen = "Disable"
+				if type(selected) == "table" and selected[1] then
+					chosen = tostring(selected[1])
+				elseif type(selected) == "string" and selected ~= "" then
+					chosen = selected
+				end
+				setBiomePingMode(biomeName, chosen)
+			end,
+		})
+	end
+
+	webhookTab:CreateButton({
+		Name = "Send Test Webhook",
+		Callback = function()
+			player:SetAttribute(attrWebhookTestReq, (tonumber(player:GetAttribute(attrWebhookTestReq)) or 0) + 1)
+			notifyRayfield("Biome Webhook", "Test request queued.", 3)
 		end,
 	})
 
@@ -424,8 +798,28 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	end)
 
 	local savedFromFlag = decodeStringList(player:GetAttribute(attrSavedSpots))
+	local fileSpots, fileSelected = loadSpotsFile()
+	if #savedFromFlag == 0 and #fileSpots > 0 then
+		savedFromFlag = fileSpots
+	end
 	player:SetAttribute(attrSavedSpots, encodeStringList(savedFromFlag))
-	refreshSpotDropdown(tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)"))
+	local initialSelected = tostring(player:GetAttribute(attrSelectedSpot) or "")
+	if initialSelected == "" and fileSelected then
+		initialSelected = fileSelected
+	end
+	if initialSelected == "" then
+		initialSelected = "Auto (Saved First)"
+	end
+	saveSpotsFile(savedFromFlag, initialSelected)
+	refreshSpotDropdown(initialSelected)
+	refreshHomeStatus()
+
+	task.spawn(function()
+		while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+			refreshHomeStatus()
+			task.wait(1)
+		end
+	end)
 
 	local lastScanSeqSeen = tonumber(player:GetAttribute(attrScanSeq)) or 0
 	scanSignalConn = player:GetAttributeChangedSignal(attrScanSeq):Connect(function()
@@ -453,17 +847,157 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end
 		if exists then
 			refreshSpotDropdown(spotId)
+			refreshHomeStatus()
 			notifyRayfield("Fishing Spot", "Spot already saved: " .. spotId, 3)
 			return
 		end
 
 		table.insert(list, spotId)
 		player:SetAttribute(attrSavedSpots, encodeStringList(list))
+		saveSpotsFile(list, spotId)
 		refreshSpotDropdown(spotId)
+		refreshHomeStatus()
 		notifyRayfield("Fishing Spot", "Saved new spot: " .. spotId, 3)
 	end)
 else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
+end
+
+-- Biome RPC Actor Hook + Discord Webhook Watcher (Spawn / End only)
+do
+	local rpcPayload = [[
+		local okMod, mod = pcall(function()
+			local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+			return m and m:FindFirstChild("BloxstrapRPC")
+		end)
+		if not okMod or not mod or not mod:IsA("ModuleScript") then return end
+		local okReq, rpc = pcall(require, mod)
+		if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then return end
+		local gEnv = type(getgenv) == "function" and getgenv() or _G
+		if type(hookfunction) == "function" and not gEnv.__FISH_RPC_HOOKED then
+			gEnv.__FISH_RPC_HOOKED = true
+			local orig
+			orig = hookfunction(rpc.SetRichPresence, function(payload)
+				local large = type(payload) == "table" and payload.largeImage
+				local hover = type(large) == "table" and large.hoverText
+				if type(hover) == "string" and hover ~= "" then
+					gEnv.__FISH_LAST_RPC_BIOME = hover
+					gEnv.__FISH_LAST_RPC_SEQ = (tonumber(gEnv.__FISH_LAST_RPC_SEQ) or 0) + 1
+				end
+				return orig(payload)
+			end)
+		end
+	]]
+
+	if type(run_on_actor) == "function" then
+		for _, act in ipairs(getActorsList()) do
+			pcall(run_on_actor, act, rpcPayload)
+		end
+	end
+
+	local lastBiomeState: string? = nil
+	local lastSendAt = 0
+	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
+
+	local function buildMention(biomeName: string, roleId: string): (string, table)
+		local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
+		local mode = normalizePingMode(pingMap[biomeName] or pingMap[biomeName:gsub(" ", "_")])
+		if mode == "Everyone" then
+			return "@everyone", { parse = { "everyone" } }
+		end
+		if mode == "Role" and roleId ~= "" then
+			return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } }
+		end
+		return "", { parse = {} }
+	end
+
+	local function dispatchWebhook(kind: string, prevBiome: string, currBiome: string, isTest: boolean?)
+		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if url == "" then
+			if isTest then
+				notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3)
+			end
+			return
+		end
+		local debounceSec = math.clamp(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3, 0.5, 60)
+		local now = os.clock()
+		if not isTest and (now - lastSendAt < debounceSec) then
+			return
+		end
+		lastSendAt = now
+
+		local roleId = tostring(player:GetAttribute(attrWebhookRoleId) or ""):gsub("%D", "")
+		local content = ""
+		local allowedMentions = { parse = {} }
+		local title = ""
+		local color = 0x5865F2
+
+		if kind == "spawn" then
+			content, allowedMentions = buildMention(currBiome, roleId)
+			title = string.format("Biome Spawned: %s", currBiome)
+			color = 0x57F287
+		elseif kind == "ended" then
+			title = string.format("Biome Ended: %s", prevBiome)
+			color = 0xED4245
+		else
+			title = string.format("Biome Webhook Test (%s)", currBiome)
+			color = 0x5865F2
+		end
+
+		local body = HttpService:JSONEncode({
+			content = content,
+			embeds = {
+				{
+					title = title,
+					description = string.format("**%s** -> **%s**", prevBiome, currBiome),
+					color = color,
+					fields = {
+						{ name = "JobId", value = tostring(game.JobId), inline = true },
+					},
+					timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+				},
+			},
+			allowed_mentions = allowedMentions,
+		})
+
+		task.spawn(function()
+			local ok, res = httpPostJson(url, body)
+			if not ok then
+				warn("[biome webhook] post failed:", res)
+			elseif isTest then
+				notifyRayfield("Biome Webhook", "Test webhook sent.", 3)
+			end
+		end)
+	end
+
+	task.spawn(function()
+		local gEnv = type(getgenv) == "function" and getgenv() or _G
+		while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+			local testReq = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
+			if testReq ~= lastTestSeen then
+				lastTestSeen = testReq
+				local sample = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME) or "DREAMSPACE"
+				dispatchWebhook("test", "NORMAL", sample, true)
+			end
+
+			local rawBiome = gEnv.__FISH_LAST_RPC_BIOME
+			local curr = normalizeBiomeName(rawBiome)
+			if curr and KNOWN_BIOMES[curr] then
+				if lastBiomeState == nil then
+					lastBiomeState = curr
+				elseif curr ~= lastBiomeState then
+					local prev = lastBiomeState
+					lastBiomeState = curr
+					if prev == "NORMAL" and curr ~= "NORMAL" then
+						dispatchWebhook("spawn", prev, curr, false)
+					elseif prev ~= "NORMAL" and curr == "NORMAL" then
+						dispatchWebhook("ended", prev, curr, false)
+					end
+				end
+			end
+			task.wait(0.75)
+		end
+	end)
 end
 
 local hostVimInput = createVimReelInput()
@@ -541,6 +1075,10 @@ run_on_actor(actor, [==[
 	local attrScanMsg = "__FishScanResultMsg"
 	local attrSavedSpots = "__FishSavedSpotsJson"
 	local attrSelectedSpot = "__FishSelectedSpot"
+	local attrForceSellReq = "__FishForceSellReq"
+	local attrBagStatus = "__FishBagStatusText"
+	local attrCatchStats = "__FishCatchStatsText"
+	local attrLastActivity = "__FishLastActivityText"
 	local sessionKey = "__OvernightAutoFish"
 
 	local bridgeSession = player:GetAttribute(attrSession)
@@ -658,6 +1196,7 @@ run_on_actor(actor, [==[
 		player:SetAttribute(attrSelling, isSelling)
 		if isSelling then
 			setMiniActive(false)
+			player:SetAttribute(attrLastActivity, "Selling")
 		end
 	end
 
@@ -688,6 +1227,16 @@ run_on_actor(actor, [==[
 	track(player:GetAttributeChangedSignal(attrAutoExec):Connect(function()
 		syncConfigFromBridge()
 		syncQueueOnTeleport()
+	end))
+
+	local forceSellPending = false
+	local lastForceSellSeen = tonumber(player:GetAttribute(attrForceSellReq)) or 0
+	track(player:GetAttributeChangedSignal(attrForceSellReq):Connect(function()
+		local req = tonumber(player:GetAttribute(attrForceSellReq)) or 0
+		if req ~= lastForceSellSeen then
+			lastForceSellSeen = req
+			forceSellPending = true
+		end
 	end))
 
 	local function waitChildNoTimeout(parent: Instance?, childName: string)
@@ -845,6 +1394,7 @@ run_on_actor(actor, [==[
 				end
 			end
 		end
+		player:SetAttribute(attrBagStatus, tostring(count) .. "/" .. tostring(capacity))
 		return count, capacity
 	end
 
@@ -1426,6 +1976,10 @@ run_on_actor(actor, [==[
 	end
 
 	local function shouldAutoSell(ignoreCooldown: boolean?)
+		if forceSellPending then
+			forceSellPending = false
+			return true, "force_sell"
+		end
 		syncConfigFromBridge()
 		if not ignoreCooldown and (os.clock() - lastSellAttempt < config.sellCooldown) then
 			return false, nil
@@ -1456,6 +2010,7 @@ run_on_actor(actor, [==[
 
 		local function finishSell(result: boolean)
 			setSellingState(false)
+			getBagStats()
 			return result
 		end
 
@@ -1706,12 +2261,14 @@ run_on_actor(actor, [==[
 			spotDirty = true
 		else
 			pathCtrl.stop()
+			player:SetAttribute(attrLastActivity, "Paused")
 		end
 	end))
 
 	local catches, failures, consecutiveFailures = 0, 0, 0
+	player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
 	logStage("ReadyToStart")
-	print("[auto fish] ready (Saved-First Spot + Dirty Reset + English Notify + NavOnly Sell)")
+	print("[auto fish] ready (Home + Main + Misc + BiomeWebhook + ForceSell)")
 
 	do
 		local initCount, initCap = getBagStats()
@@ -1725,7 +2282,12 @@ run_on_actor(actor, [==[
 	end
 
 	while player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession do
-		if not isEnabled() then setMiniActive(false); task.wait(0.25); continue end
+		if not isEnabled() then
+			setMiniActive(false)
+			player:SetAttribute(attrLastActivity, "Paused")
+			task.wait(0.25)
+			continue
+		end
 
 		local needSell, sellReason = shouldAutoSell(false)
 		if needSell then
@@ -1748,7 +2310,12 @@ run_on_actor(actor, [==[
 			currentSpot = getPreferredSpot(root.Position)
 		end
 
-		if not currentSpot then table.clear(spotBlacklist); task.wait(1.2); continue end
+		if not currentSpot then
+			player:SetAttribute(attrLastActivity, "Waiting Spot")
+			table.clear(spotBlacklist)
+			task.wait(1.2)
+			continue
+		end
 
 		local spot = currentSpot :: Model
 		local spotId = spot:GetAttribute("spotId")
@@ -1760,7 +2327,8 @@ run_on_actor(actor, [==[
 		end
 
 		if (root.Position - goal).Magnitude > config.spotLeashDistance then
-			local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) end)
+			player:SetAttribute(attrLastActivity, "Walking to Spot")
+			local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) or forceSellPending end)
 			if not running() then continue end
 			if not ok then
 				if reason == "invalid" then blacklistSpot(spotId); currentSpot = nil end
@@ -1786,10 +2354,12 @@ run_on_actor(actor, [==[
 			continue
 		end
 
+		player:SetAttribute(attrLastActivity, "Casting")
 		if not pcall(function() Fishing.start.send(spotId) end) then
 			blacklistSpot(spotId); currentSpot = nil; consecutiveFailures += 1; continue
 		end
 
+		player:SetAttribute(attrLastActivity, "Reeling")
 		local status = miniCtrl.run(FishUI, reelInput)
 		setMiniActive(false)
 		if not running() then continue end
@@ -1812,6 +2382,8 @@ run_on_actor(actor, [==[
 				failures += 1; consecutiveFailures += 1
 				warn("[auto fish]", result.rewardType, "| failures", failures)
 			end
+			player:SetAttribute(attrCatchStats, string.format("Caught: %d | Fail: %d", catches, failures))
+			getBagStats()
 			dismissResultIfStuck()
 		else
 			consecutiveFailures += 1
@@ -1826,4 +2398,4 @@ run_on_actor(actor, [==[
 
 	cleanupAll()
 	print("[auto fish] stopped | caught", catches, "| failures", failures)
-]==])
+]==]
