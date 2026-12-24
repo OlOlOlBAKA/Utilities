@@ -1156,8 +1156,19 @@ task.spawn(function()
 			title = string.format("> **Biome Webhook Test** (%s)", currBiome)
 		end
 
+				local function formatSessionTime(): string
+			local elapsed = math.max(0, os.clock() - scriptStartClock)
+			local hours = math.floor(elapsed / 3600)
+			local mins = math.floor((elapsed % 3600) / 60)
+			local secs = math.floor(elapsed % 60)
+			if hours > 0 then
+				return string.format("%dh %02dm %02ds (%.1fs)", hours, mins, secs, elapsed)
+			end
+			return string.format("%dm %02ds (%.1fs)", mins, secs, elapsed)
+		end
+
 		local fields = {
-			{ name = "JobId", value = tostring(game.JobId), inline = true },
+			{ name = "Session Time", value = formatSessionTime(), inline = true },
 		}
 		if psLink ~= "" then
 			table.insert(fields, { name = "Private Server", value = psLink, inline = false })
