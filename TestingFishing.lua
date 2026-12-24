@@ -1039,10 +1039,10 @@ task.spawn(function()
 
 		if kind == "spawn" then
 			content, allowedMentions = buildMention(currBiome)
-			title = "> **Biome Started:** " .. currBiome
+			title = " **Biome Started**: " .. currBiome
 			color = 0x57F287
 		elseif kind == "ended" then
-			title = "> **Biome Ended:** " .. prevBiome
+			title = "> **Biome Ended**: " .. prevBiome
 			color = 0xED4245
 		else
 			content, allowedMentions = buildMention(currBiome)
@@ -1060,7 +1060,7 @@ task.spawn(function()
 			content = content,
 			embeds = {{
 				title = title,
-				description = string.format("> **%s** -> **%s**", prevBiome, currBiome),
+				description = string.format("**%s** -> **%s**", prevBiome, currBiome),
 				color = color,
 				fields = fields,
 				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -1073,7 +1073,7 @@ task.spawn(function()
 			if not ok then
 				warn("[biome webhook] post failed:", res)
 			elseif isTest then
-				notifyRayfield("> # Biome Webhook", "Test webhook sent.", 3)
+				notifyRayfield("Biome Webhook", "Test webhook sent.", 3)
 			end
 		end)
 	end
@@ -1241,10 +1241,10 @@ task.spawn(function()
 			autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false,
 			autoSellEnabled = player:GetAttribute(attrAutoSell) == true,
 			bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0)),
-			failSafeFullSell = true, sellCooldown = 4, sellArriveDistance = 6,
+			failSafeFullSell = true, sellCooldown = 5, sellArriveDistance = 6,
 			sellAllButtonNames = { "Sell All", "SellAllButton", "SellAll" },
 			confirmButtonNames = { "Sell", "Confirm", "Yes", "Accept", "Ok" },
-			closeButtonNames = { "Close", "Exit", "X" }, sellStepDelay = 0.16, maxSellRounds = 100,
+			closeButtonNames = { "Close", "Exit", "X" }, sellStepDelay = 0.30, maxSellRounds = 100,
 		}
 
 		local function decodeStringList(raw: any): { string }
@@ -1583,7 +1583,7 @@ task.spawn(function()
 			local okSelect = pcall(function() GuiService.SelectedObject = btn end)
 			task.wait(config.sellStepDelay)
 			local navPressed = okSelect and pressConfirmKey() or false
-			task.wait(0.14)
+			task.wait(0.3)
 			return navPressed
 		end
 
@@ -1792,10 +1792,21 @@ task.spawn(function()
 					else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
 				end)
 			end
-			for _ = 1, 3 do
-				waitUntilNoTimeout(function() return findSellFishChoice() ~= nil end, 0.08)
+			for attempt = 1, 3 do
+				local deadline = os.clock() + 10
+				while running() and os.clock() < deadline do
+					if findSellFishChoice() ~= nil then break end
+					task.wait(0.08)
+				end
 				local choiceBtn = findSellFishChoice()
-				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then focusAndPress(choiceBtn) end
+				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
+					focusAndPress(choiceBtn)
+				elseif prompt and prompt:IsA("ProximityPrompt") and attempt < 3 then
+					pcall(function()
+						if type(fireproximityprompt) == "function" then fireproximityprompt(prompt)
+						else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
+					end)
+				end
 				local opened = waitUntilNoTimeout(function()
 					local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
 					return ok and vis
@@ -1840,7 +1851,7 @@ task.spawn(function()
 				local beforeCount = getBagStats()
 				local gridItem = findFirstSelectableInSellGrid()
 				if beforeCount <= 0 and not gridItem then break end
-				if gridItem then focusAndPress(gridItem); task.wait(0.22) end
+				if gridItem then focusAndPress(gridItem); task.wait(0.35) end
 				local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
 				if not sellAllGui then break end
 				focusAndPress(sellAllGui)
@@ -1852,13 +1863,19 @@ task.spawn(function()
 					local yesBtn = findConfirmYesButton()
 					if yesBtn then focusAndPress(yesBtn) end
 				end
-				task.wait(0.6)
+				task.wait(1.0)
 				local afterCount = getBagStats()
-				if afterCount < beforeCount then soldAny = true; noProgressStreak = 0
+				if afterCount < beforeCount then
+					soldAny = true
+					noProgressStreak = 0
 				elseif not confirmShown then
-					focusAndPress(sellAllGui); task.wait(0.5); afterCount = getBagStats()
+					focusAndPress(sellAllGui)
+					task.wait(0.8)
+					afterCount = getBagStats()
 					if afterCount < beforeCount then soldAny = true; noProgressStreak = 0 else noProgressStreak += 1 end
-				else noProgressStreak += 1 end
+				else
+					noProgressStreak += 1
+				end
 				if noProgressStreak >= 4 then break end
 			end
 			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
