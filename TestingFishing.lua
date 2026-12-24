@@ -82,6 +82,8 @@ local attrWebhookRoleId = "__FishBiomeWebhookRoleId"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomeWebhookPingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
+local attrBiomeCurrent = "__FishCurrentBiome"
+local attrBiomeSeq = "__FishBiomeSeq"
 local attrBagStatus = "__FishBagStatusText"
 local attrCatchStats = "__FishCatchStatsText"
 local attrLastActivity = "__FishLastActivityText"
@@ -89,8 +91,8 @@ local sessionKey = "__OvernightAutoFish"
 
 local BIOME_LIST = {
 	"NORMAL", "WINDY", "SNOWY", "RAINY", "SANDSTORM", "HELL", "STARFALL", "HEAVEN",
-	"LOST_FOREST", "LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
-	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE_RADIANT_FOREST", "THE RADIANT FOREST",
+	"LOST_FOREST", "CORRUPTION", "NULL", "GLITCHED",
+	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE_RADIANT_FOREST",
 }
 
 local KNOWN_BIOMES = {}
@@ -105,7 +107,7 @@ local function normalizeBiomeName(raw: any): string?
 		return nil
 	end
 	local s = raw:match("^%[%s*(.-)%s*%]$") or raw
-	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper()
+	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper():gsub("%s+", "_")
 	if s == "" then
 		return nil
 	end
@@ -436,6 +438,8 @@ player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
 
+if type(player:GetAttribute(attrBiomeCurrent)) ~= "string" then player:SetAttribute(attrBiomeCurrent, "NORMAL") end
+if tonumber(player:GetAttribute(attrBiomeSeq)) == nil then player:SetAttribute(attrBiomeSeq, 0) end
 if type(player:GetAttribute(attrBagStatus)) ~= "string" then player:SetAttribute(attrBagStatus, "0/0") end
 if type(player:GetAttribute(attrCatchStats)) ~= "string" then player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0") end
 if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttribute(attrLastActivity, "Starting") end
@@ -515,8 +519,12 @@ local function computeActivityStatus(): string
 end
 
 local function getCurrentBiomeDisplay(): string
+	local fromAttr = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent))
+	if fromAttr then
+		return fromAttr
+	end
 	local gEnv = getEnv()
-	return normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME) or "NORMAL"
+	return normalizeBiomeName(gEnv.__LAST_RPC_BIOME or gEnv.__FISH_LAST_RPC_BIOME) or "NORMAL"
 end
 
 local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsLabel, homeStatsLabel, homeWebhookLabel
@@ -734,12 +742,13 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
 	for _, biomeName in ipairs(BIOME_LIST) do
 		local curMode = normalizePingMode(pingMap[biomeName])
+		local displayName = biomeName:gsub("_", " ")
 		webhookTab:CreateDropdown({
-			Name = biomeName .. " Ping",
+			Name = displayName .. " Ping",
 			Options = PING_MODES,
 			CurrentOption = { curMode },
 			MultipleOptions = false,
-			Flag = "BiomePing_" .. biomeName:gsub("%s+", "_"),
+			Flag = "BiomePing_" .. biomeName,
 			Callback = function(selected)
 				local chosen = "Disable"
 				if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
@@ -814,34 +823,51 @@ else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
 end
 
--- Branch A (Independent): Biome RPC Hook + Discord Webhook Watcher
+-- Branch A (Independent): Biome RPC Hook (Actor) + Discord Webhook Watcher
 task.spawn(function()
 	local okHook, hookErr = pcall(function()
-		local rpcPayload = [[
+		local payloadCode = [[
+			local Players = game:GetService("Players")
+			local localPlr = Players.LocalPlayer
 			local okMod, mod = pcall(function()
 				local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
 				return m and m:FindFirstChild("BloxstrapRPC")
 			end)
-			if not okMod or not mod or not mod:IsA("ModuleScript") then return end
+			if not okMod or not mod or not mod:IsA("ModuleScript") then
+				return
+			end
 			local okReq, rpc = pcall(require, mod)
-			if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then return end
+			if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then
+				return
+			end
 			local gEnv = (type(getgenv) == "function" and getgenv()) or _G
-			if type(hookfunction) == "function" and not gEnv.__FISH_RPC_HOOKED then
-				gEnv.__FISH_RPC_HOOKED = true
+			if type(hookfunction) == "function" and not gEnv.__RPC_ACTOR_HOOKED then
+				gEnv.__RPC_ACTOR_HOOKED = true
 				local orig
 				orig = hookfunction(rpc.SetRichPresence, function(payload)
-					local large = type(payload) == "table" and payload.largeImage
-					local hover = type(large) == "table" and large.hoverText
+					local data = type(payload) == "table" and (type(payload.data) == "table" and payload.data or payload) or nil
+					local large = data and (type(data.largeImage) == "table" and data.largeImage or payload.largeImage) or nil
+					local hover = large and large.hoverText
 					if type(hover) == "string" and hover ~= "" then
+						gEnv.__LAST_RPC_BIOME = hover
 						gEnv.__FISH_LAST_RPC_BIOME = hover
-						gEnv.__FISH_LAST_RPC_SEQ = (tonumber(gEnv.__FISH_LAST_RPC_SEQ) or 0) + 1
+						if localPlr then
+							pcall(function()
+								localPlr:SetAttribute("__FishCurrentBiome", hover)
+								localPlr:SetAttribute("__FishBiomeSeq", (tonumber(localPlr:GetAttribute("__FishBiomeSeq")) or 0) + 1)
+							end)
+						end
 					end
 					return orig(payload)
 				end)
 			end
 		]]
-		for _, act in ipairs(getActorsList()) do
-			runActorSafe(act, rpcPayload)
+
+		local runActorFn = getExecFn("run_on_actor")
+		if runActorFn then
+			for _, actor in ipairs(getActorsList()) do
+				pcall(runActorFn, actor, payloadCode)
+			end
 		end
 	end)
 	if not okHook then
@@ -853,9 +879,17 @@ task.spawn(function()
 	local lastSendAt = 0
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 
+	local function readLiveBiome(): string?
+		local fromAttr = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent))
+		if fromAttr then
+			return fromAttr
+		end
+		return normalizeBiomeName(gEnv.__LAST_RPC_BIOME or gEnv.__FISH_LAST_RPC_BIOME)
+	end
+
 	local function buildMention(biomeName: string, roleId: string): (string, table)
 		local pMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
-		local mode = normalizePingMode(pMap[biomeName] or pMap[biomeName:gsub(" ", "_")])
+		local mode = normalizePingMode(pMap[biomeName])
 		if mode == "Everyone" then
 			return "@everyone", { parse = { "everyone" } }
 		end
@@ -882,20 +916,20 @@ task.spawn(function()
 
 		if kind == "spawn" then
 			content, allowedMentions = buildMention(currBiome, roleId)
-			title = "Biome Spawned: " .. currBiome
+			title = "Biome Spawned: " .. currBiome:gsub("_", " ")
 			color = 0x57F287
 		elseif kind == "ended" then
-			title = "Biome Ended: " .. prevBiome
+			title = "Biome Ended: " .. prevBiome:gsub("_", " ")
 			color = 0xED4245
 		else
-			title = string.format("Biome Webhook Test (%s)", currBiome)
+			title = string.format("Biome Webhook Test (%s)", currBiome:gsub("_", " "))
 		end
 
 		local body = HttpService:JSONEncode({
 			content = content,
 			embeds = {{
 				title = title,
-				description = string.format("**%s** -> **%s**", prevBiome, currBiome),
+				description = string.format("**%s** -> **%s**", prevBiome:gsub("_", " "), currBiome:gsub("_", " ")),
 				color = color,
 				fields = {{ name = "JobId", value = tostring(game.JobId), inline = true }},
 				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -918,11 +952,11 @@ task.spawn(function()
 			local testReq = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 			if testReq ~= lastTestSeen then
 				lastTestSeen = testReq
-				local sample = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME) or "DREAMSPACE"
+				local sample = readLiveBiome() or "DREAMSPACE"
 				dispatchWebhook("test", "NORMAL", sample, true)
 			end
 
-			local curr = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME)
+			local curr = readLiveBiome()
 			if curr and KNOWN_BIOMES[curr] then
 				if lastBiomeState == nil then
 					lastBiomeState = curr
