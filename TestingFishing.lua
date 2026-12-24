@@ -251,9 +251,14 @@ local function saveSpotsFile(list: { string }, selectedSpot: string)
 		if makeFn and not (isFolderFn and isFolderFn(getPersistentStoreFolder())) then
 			makeFn(getPersistentStoreFolder())
 		end
+		local cleanList = decodeStringList(encodeStringList(list))
+		local cleanSelected = tostring(selectedSpot or "Auto (Saved First)")
+		if cleanSelected == "" then
+			cleanSelected = "Auto (Saved First)"
+		end
 		writeFn(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
-			spots = list,
-			selected = selectedSpot,
+			spots = cleanList,
+			selected = cleanSelected,
 		}))
 	end)
 end
@@ -279,7 +284,7 @@ local function loadSpotsFile(): ({ string }, string?)
 		return {}, nil
 	end
 	local list = decodeStringList(HttpService:JSONEncode(data.spots or {}))
-	local selected = type(data.selected) == "string" and data.selected or nil
+	local selected = (type(data.selected) == "string" and data.selected ~= "") and data.selected or nil
 	return list, selected
 end
 
@@ -487,14 +492,28 @@ if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttrib
 if player:GetAttribute(attrAutoExec) == nil then player:SetAttribute(attrAutoExec, true) end
 if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSell, false) end
 if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
-if type(player:GetAttribute(attrSavedSpots)) ~= "string" then
-	local fileSpots, fileSelected = loadSpotsFile()
-	player:SetAttribute(attrSavedSpots, encodeStringList(fileSpots))
-	if fileSelected and fileSelected ~= "" then
-		player:SetAttribute(attrSelectedSpot, fileSelected)
+
+local fileSpots, fileSelected = loadSpotsFile()
+do
+	local attrSpots = decodeStringList(player:GetAttribute(attrSavedSpots))
+	local merged, seen = {}, {}
+	for _, id in ipairs(fileSpots) do
+		if not seen[id] then seen[id] = true; table.insert(merged, id) end
 	end
+	for _, id in ipairs(attrSpots) do
+		if not seen[id] then seen[id] = true; table.insert(merged, id) end
+	end
+	player:SetAttribute(attrSavedSpots, encodeStringList(merged))
+
+	local chosenSelected = fileSelected
+	if not chosenSelected or chosenSelected == "" then
+		local curAttr = tostring(player:GetAttribute(attrSelectedSpot) or "")
+		chosenSelected = (curAttr ~= "") and curAttr or "Auto (Saved First)"
+	end
+	player:SetAttribute(attrSelectedSpot, chosenSelected)
+	saveSpotsFile(merged, chosenSelected)
 end
-if type(player:GetAttribute(attrSelectedSpot)) ~= "string" then player:SetAttribute(attrSelectedSpot, "Auto (Saved First)") end
+
 if type(player:GetAttribute(attrWebhookUrl)) ~= "string" then player:SetAttribute(attrWebhookUrl, "") end
 if type(player:GetAttribute(attrPrivateServerLink)) ~= "string" then player:SetAttribute(attrPrivateServerLink, "") end
 if type(player:GetAttribute(attrWebhookDebounce)) == nil then player:SetAttribute(attrWebhookDebounce, 3) end
@@ -515,6 +534,7 @@ end)
 local rayfieldWindow = nil
 local spotDropdown = nil
 local currentDropdownSelection = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+local isApplyingSpotConfig = false
 
 local function buildSpotOptions(): { string }
 	local list = decodeStringList(player:GetAttribute(attrSavedSpots))
@@ -535,22 +555,40 @@ end
 
 local function refreshSpotDropdown(selectTarget: string?)
 	if not spotDropdown then return end
+	local list = decodeStringList(player:GetAttribute(attrSavedSpots))
 	local options = buildSpotOptions()
 	local target = selectTarget or currentDropdownSelection
 	local valid = false
 	for _, opt in ipairs(options) do
 		if opt == target then valid = true break end
 	end
+	if not valid then
+		local _, diskSelected = loadSpotsFile()
+		if diskSelected then
+			for _, opt in ipairs(options) do
+				if opt == diskSelected then
+					target = diskSelected
+					valid = true
+					break
+				end
+			end
+		end
+	end
 	if not valid then target = "Auto (Saved First)" end
+
+	isApplyingSpotConfig = true
 	currentDropdownSelection = target
 	player:SetAttribute(attrSelectedSpot, target)
-	saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), target)
+	saveSpotsFile(list, target)
 	if type(spotDropdown.Refresh) == "function" then
 		pcall(function() spotDropdown:Refresh(options, true) end)
 	end
 	if type(spotDropdown.Set) == "function" then
 		pcall(function() spotDropdown:Set({ target }) end)
 	end
+	task.delay(0.15, function()
+		isApplyingSpotConfig = false
+	end)
 end
 
 local function computeActivityStatus(): string
@@ -690,6 +728,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		MultipleOptions = false,
 		Flag = "SelectedFishingSpot",
 		Callback = function(selected)
+			if isApplyingSpotConfig then return end
 			local chosen = "Auto (Saved First)"
 			if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
 			elseif type(selected) == "string" and selected ~= "" then chosen = selected end
@@ -848,17 +887,26 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
+	local preLoadSelected = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+	local preLoadSpots = decodeStringList(player:GetAttribute(attrSavedSpots))
 	pcall(function() Rayfield:LoadConfiguration() end)
 
-	local savedFromFlag = decodeStringList(player:GetAttribute(attrSavedSpots))
-	local fileSpots, fileSelected = loadSpotsFile()
-	if #savedFromFlag == 0 and #fileSpots > 0 then savedFromFlag = fileSpots end
-	player:SetAttribute(attrSavedSpots, encodeStringList(savedFromFlag))
-	local initialSelected = tostring(player:GetAttribute(attrSelectedSpot) or "")
-	if initialSelected == "" and fileSelected then initialSelected = fileSelected end
-	if initialSelected == "" then initialSelected = "Auto (Saved First)" end
-	saveSpotsFile(savedFromFlag, initialSelected)
-	refreshSpotDropdown(initialSelected)
+	local postLoadSpots, postLoadSelected = loadSpotsFile()
+	local finalSpots, seenSpot = {}, {}
+	for _, id in ipairs(postLoadSpots) do
+		if not seenSpot[id] then seenSpot[id] = true; table.insert(finalSpots, id) end
+	end
+	for _, id in ipairs(preLoadSpots) do
+		if not seenSpot[id] then seenSpot[id] = true; table.insert(finalSpots, id) end
+	end
+	player:SetAttribute(attrSavedSpots, encodeStringList(finalSpots))
+
+	local finalSelected = preLoadSelected
+	if finalSelected == "Auto (Saved First)" and postLoadSelected and postLoadSelected ~= "" then
+		finalSelected = postLoadSelected
+	end
+	saveSpotsFile(finalSpots, finalSelected)
+	refreshSpotDropdown(finalSelected)
 	refreshHomeStatus()
 
 	task.spawn(function()
@@ -998,7 +1046,7 @@ task.spawn(function()
 			color = 0xED4245
 		else
 			content, allowedMentions = buildMention(currBiome)
-			title = string.format("> # Biome Webhook Test (%s)", currBiome)
+			title = string.format("Biome Webhook Test (%s)", currBiome)
 		end
 
 		local fields = {
@@ -1025,7 +1073,7 @@ task.spawn(function()
 			if not ok then
 				warn("[biome webhook] post failed:", res)
 			elseif isTest then
-				notifyRayfield("Biome Webhook", "Test webhook sent.", 3)
+				notifyRayfield("> # Biome Webhook", "Test webhook sent.", 3)
 			end
 		end)
 	end
@@ -1822,10 +1870,12 @@ task.spawn(function()
 		local spotBlacklist = {}
 		local function isSpotBlacklisted(spotId) local exp = spotBlacklist[spotId]; if not exp then return false end; if os.clock() >= exp then spotBlacklist[spotId] = nil; return false end; return true end
 		local function blacklistSpot(spotId, ttl) if spotId ~= nil then spotBlacklist[spotId] = os.clock() + (ttl or config.spotBlacklistTtl) end end
-		local function isSpotUsable(spot)
+		local function isSpotUsable(spot, ignoreBlacklist: boolean?)
 			if not spot or not spot.Parent or spot:GetAttribute("occupied") == true then return false end
 			local spotId = spot:GetAttribute("spotId")
-			return spotId ~= nil and not isSpotBlacklisted(spotId)
+			if spotId == nil then return false end
+			if ignoreBlacklist then return true end
+			return not isSpotBlacklisted(spotId)
 		end
 		local function findSpotById(targetId: string): Model?
 			if targetId == "" or targetId == "Auto (Saved First)" then return nil end
@@ -1851,21 +1901,23 @@ task.spawn(function()
 			local savedIds = decodeStringList(player:GetAttribute(attrSavedSpots))
 			local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
 			if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
-				for _, id in ipairs(savedIds) do
-					if id == selectedId then
-						local chosenSpot = findSpotById(selectedId)
-						if chosenSpot and isSpotUsable(chosenSpot) then return chosenSpot end
-						break
-					end
+				local chosenSpot = findSpotById(selectedId)
+				if chosenSpot then
+					if isSpotUsable(chosenSpot, false) then return chosenSpot end
+					if isSpotUsable(chosenSpot, true) then return chosenSpot end
 				end
 			end
 			for _, id in ipairs(savedIds) do
 				local savedSpot = findSpotById(id)
-				if savedSpot and isSpotUsable(savedSpot) then return savedSpot end
+				if savedSpot and isSpotUsable(savedSpot, false) then return savedSpot end
+			end
+			for _, id in ipairs(savedIds) do
+				local savedSpot = findSpotById(id)
+				if savedSpot and isSpotUsable(savedSpot, true) then return savedSpot end
 			end
 			local closest, closestDist = nil, math.huge
 			for _, spot in ipairs(fishingPoints:GetChildren()) do
-				if spot:IsA("Model") and isSpotUsable(spot) then
+				if spot:IsA("Model") and isSpotUsable(spot, false) then
 					local ok, pivot = pcall(function() return spot:GetPivot() end)
 					if ok and pivot then
 						local dist = (rootPos - pivot.Position).Magnitude
@@ -1902,6 +1954,17 @@ task.spawn(function()
 		getCharacter()
 		waitForFishingSystemsReadyNoTimeout()
 
+		do
+			local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+			if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
+				local waitStart = os.clock()
+				while running() and (os.clock() - waitStart) < 10 do
+					if findSpotById(selectedId) then break end
+					task.wait(0.35)
+				end
+			end
+		end
+
 		local currentSpot: Model? = nil
 		local spotDirty = false
 		track(player:GetAttributeChangedSignal(attrSelectedSpot):Connect(function() spotDirty = true; pathCtrl.stop() end))
@@ -1935,7 +1998,7 @@ task.spawn(function()
 				dismissResultIfStuck(); task.wait(0.25); continue
 			end
 			local _, _, root = getCharacter()
-			if spotDirty or not isSpotUsable(currentSpot) then spotDirty = false; currentSpot = getPreferredSpot(root.Position) end
+			if spotDirty or not isSpotUsable(currentSpot, false) then spotDirty = false; currentSpot = getPreferredSpot(root.Position) end
 			if not currentSpot then player:SetAttribute(attrLastActivity, "Waiting Spot"); table.clear(spotBlacklist); task.wait(1.2); continue end
 			local spot = currentSpot :: Model
 			local spotId = spot:GetAttribute("spotId")
@@ -1943,23 +2006,23 @@ task.spawn(function()
 			if tryResetCharacterForDistance(goal, "spot_distance") then currentSpot = nil; continue end
 			if (root.Position - goal).Magnitude > config.spotLeashDistance then
 				player:SetAttribute(attrLastActivity, "Walking to Spot")
-				local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) or forceSellPending end)
+				local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot, true) or forceSellPending end)
 				if not running() then continue end
-				if not ok then if reason == "invalid" then blacklistSpot(spotId); currentSpot = nil end; task.wait(0.35); continue end
+				if not ok then if reason == "invalid" then blacklistSpot(spotId, 8); currentSpot = nil end; task.wait(0.35); continue end
 			end
 			waitUntilNoTimeout(function() return FishAdapter.read(FishUI).visible end, 0.1)
 			_, _, root = getCharacter()
-			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot) then blacklistSpot(spotId, 10); currentSpot = nil; task.wait(0.35); continue end
+			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot, true) then blacklistSpot(spotId, 8); currentSpot = nil; task.wait(0.35); continue end
 			local preSnap = FishAdapter.read(FishUI)
 			if preSnap.isResultMode then dismissResultIfStuck(); task.wait(config.betweenCasts); continue end
 			if preSnap.isFishing or preSnap.isMinigameMode then task.wait(0.35); continue end
 			player:SetAttribute(attrLastActivity, "Casting")
-			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spotId); currentSpot = nil; consecutiveFailures += 1; continue end
+			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spotId, 10); currentSpot = nil; consecutiveFailures += 1; continue end
 			player:SetAttribute(attrLastActivity, "Reeling")
 			local status = miniCtrl.run(FishUI, reelInput)
 			setMiniActive(false)
 			if not running() then continue end
-			if status == "no_bite" or status == "cast_dropped" then blacklistSpot(spotId, 15); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue end
+			if status == "no_bite" or status == "cast_dropped" then blacklistSpot(spotId, 10); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue end
 			waitUntilNoTimeout(function() local s = FishAdapter.read(FishUI); return s.isResultMode or not s.isMinigameMode end, 0.05)
 			local result = FishAdapter.read(FishUI)
 			if result.isResultMode then
