@@ -1848,11 +1848,33 @@ task.spawn(function()
 			return false
 		end
 
-		local function findSellFishChoice(): TextButton?
+		local cachedDialogChoices: Instance? = nil
+
+		local function getDialogChoicesFolder(): Instance?
+			if cachedDialogChoices and cachedDialogChoices.Parent then
+				return cachedDialogChoices
+			end
 			local pGui = player:FindFirstChildOfClass("PlayerGui")
 			if not pGui then return nil end
-			for _, d in ipairs(pGui:GetDescendants()) do
-				if d:IsA("TextButton") and d.Visible and normalizeUiText(d.Text):find("sell fish", 1, true) then return d end
+			local mainInterface = pGui:FindFirstChild("MainInterface")
+			local dialog = mainInterface and mainInterface:FindFirstChild("Dialog")
+			local choices = dialog and dialog:FindFirstChild("Choices")
+			if choices then
+				cachedDialogChoices = choices
+			end
+			return choices
+		end
+
+		local function findSellFishChoice(): GuiButton?
+			local choices = getDialogChoicesFolder()
+			if not choices then return nil end
+			for _, child in ipairs(choices:GetChildren()) do
+				if child:IsA("GuiButton") and child.Visible then
+					local label = normalizeUiText(getButtonLabelText(child))
+					if label:find("sell fish", 1, true) or label:find("sell", 1, true) then
+						return child
+					end
+				end
 			end
 			return nil
 		end
@@ -1932,10 +1954,10 @@ task.spawn(function()
 				end)
 			end
 			for attempt = 1, 3 do
-				local deadline = os.clock() + 10
+				local deadline = os.clock() + 5
 				while running() and os.clock() < deadline do
 					if findSellFishChoice() ~= nil then break end
-					task.wait(0.08)
+					task.wait(0.05)
 				end
 				local choiceBtn = findSellFishChoice()
 				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
