@@ -363,40 +363,62 @@ local function getActorsList()
 	return {}
 end
 
-local function getActorNameSafe(v: any): string
+local function unwrapActorEntry(v: any): (any, string, Instance?)
 	if typeof(v) == "Instance" then
-		return tostring(v.Name or "")
+		return v, tostring(v.Name or ""), v
 	end
+
+	local inst: Instance? = nil
 	if type(v) == "table" then
 		if typeof(v.Actor) == "Instance" then
-			return tostring(v.Actor.Name or "")
+			inst = v.Actor
+		elseif typeof(v.Instance) == "Instance" then
+			inst = v.Instance
 		end
-		if type(v.Name) == "string" then
+	end
+
+	if not inst then
+		for _, methodName in ipairs({ "GetActor", "get_actor", "ToInstance", "GetInstance" }) do
+			local ok, res = pcall(function()
+				local fn = v[methodName]
+				if type(fn) == "function" then
+					return fn(v)
+				end
+				return nil
+			end)
+			if ok and typeof(res) == "Instance" then
+				inst = res
+				break
+			end
+		end
+	end
+
+	local name = ""
+	if inst then
+		name = tostring(inst.Name or "")
+	elseif type(v) == "table" and type(v.Name) == "string" then
+		name = v.Name
+	else
+		local okName, n = pcall(function()
 			return v.Name
+		end)
+		if okName and type(n) == "string" then
+			name = n
 		end
 	end
-	local okGet, actorInst = pcall(function()
-		return v:GetActor()
-	end)
-	if okGet and typeof(actorInst) == "Instance" then
-		return tostring(actorInst.Name or "")
-	end
-	local okName, nameVal = pcall(function()
-		return v.Name
-	end)
-	if okName and type(nameVal) == "string" then
-		return nameVal
-	end
-	return ""
+
+	return v, name, inst
 end
 
 local function findActor(name: string)
+	local targetLow = string.lower(name)
 	for _, v in ipairs(getActorsList()) do
-		if getActorNameSafe(v) == name then
-			return v
+		local entry, actorName, inst = unwrapActorEntry(v)
+		if actorName == name or string.lower(actorName) == targetLow then
+			return entry, nil, inst
 		end
 	end
-	return nil, name .. " actor not found"
+	return nil, name .. " actor not found", nil
 end
 
 local function waitForActorNoTimeout(name: string)
