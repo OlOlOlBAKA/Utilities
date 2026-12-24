@@ -73,6 +73,9 @@ local attrScanReq = "__FishScanNearestReq"
 local attrScanSeq = "__FishScanResultSeq"
 local attrScanOk = "__FishScanResultOk"
 local attrScanSpotId = "__FishScanResultSpotId"
+local attrScanX = "__FishScanResultX"
+local attrScanY = "__FishScanResultY"
+local attrScanZ = "__FishScanResultZ"
 local attrScanMsg = "__FishScanResultMsg"
 local attrSavedSpots = "__FishSavedSpotsJson"
 local attrSelectedSpot = "__FishSelectedSpot"
@@ -81,7 +84,7 @@ local attrWebhookUrl = "__FishBiomeWebhookUrl"
 local attrPrivateServerLink = "__FishPrivateServerLink"
 local attrWebhookRoleMapJson = "__FishBiomeRoleMapJson"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
-local attrWebhookPingJson = "__FishBiomeWebhookPingJson"
+local attrWebhookPingJson = "__FishBiomePingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
 local attrBiomeCurrent = "__FishCurrentBiome"
 local attrBiomeSeq = "__FishBiomeSeq"
@@ -91,6 +94,8 @@ local attrBagStatus = "__FishBagStatusText"
 local attrCatchStats = "__FishCatchStatsText"
 local attrLastActivity = "__FishLastActivityText"
 local sessionKey = "__OvernightAutoFish"
+
+local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
 local BIOME_LIST = {
 	"NORMAL", "WINDY", "SNOWY", "RAINY", "SAND STORM", "HELL", "STARFALL", "HEAVEN",
@@ -148,7 +153,102 @@ local function normalizePingMode(raw: any): string
 	return "Disable"
 end
 
-local function decodeStringList(raw: any): { string }
+type SavedSpotEntry = {
+	key: string,
+	x: number,
+	y: number,
+	z: number,
+}
+
+local function roundCoord(n: any): number?
+	local num = tonumber(n)
+	if not num or num ~= num or num == math.huge or num == -math.huge then
+		return nil
+	end
+	return math.floor(num * 100 + 0.5) / 100
+end
+
+local function makePosKey(x: number, y: number, z: number): string
+	return string.format("%.2f,%.2f,%.2f", x, y, z)
+end
+
+local function isTableRefString(raw: any): boolean
+	return type(raw) == "string" and raw:match("^%s*table:%s*0x[%x]+") ~= nil
+end
+
+local function extractDropdownOption(selected: any): string
+	local item = selected
+	if type(item) == "table" then
+		item = item[1] or item.Value or item.Option or item.Title or item.Name or item.Text
+	end
+	if type(item) == "table" then
+		item = item.Title or item.Name or item.Value or item.Option or item.Text
+	end
+	if type(item) ~= "string" then
+		return AUTO_SPOT_LABEL
+	end
+	local trimmed = item:gsub("^%s+", ""):gsub("%s+$", "")
+	if trimmed == "" or isTableRefString(trimmed) then
+		return AUTO_SPOT_LABEL
+	end
+	return trimmed
+end
+
+local function parsePosKey(raw: any): (number?, number?, number?)
+	if type(raw) ~= "string" or isTableRefString(raw) then
+		return nil, nil, nil
+	end
+	local sx, sy, sz = raw:match("^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
+	if not sx or not sy or not sz then
+		return nil, nil, nil
+	end
+	local x, y, z = roundCoord(sx), roundCoord(sy), roundCoord(sz)
+	if not x or not y or not z then
+		return nil, nil, nil
+	end
+	return x, y, z
+end
+
+local function normalizeSpotList(rawList: any): { SavedSpotEntry }
+	if type(rawList) ~= "table" then
+		return {}
+	end
+	local out: { SavedSpotEntry } = {}
+	for _, item in ipairs(rawList) do
+		local x, y, z = nil, nil, nil
+		if type(item) == "string" then
+			x, y, z = parsePosKey(item)
+		elseif type(item) == "table" then
+			x = roundCoord(item.x)
+			y = roundCoord(item.y)
+			z = roundCoord(item.z)
+			if not x or not y or not z then
+				x, y, z = parsePosKey(item.key)
+			end
+		end
+		if x and y and z then
+			local pos = Vector3.new(x, y, z)
+			local merged = false
+			for _, existing in ipairs(out) do
+				if (Vector3.new(existing.x, existing.y, existing.z) - pos).Magnitude <= 4 then
+					merged = true
+					break
+				end
+			end
+			if not merged then
+				table.insert(out, {
+					key = makePosKey(x, y, z),
+					x = x,
+					y = y,
+					z = z,
+				})
+			end
+		end
+	end
+	return out
+end
+
+local function decodeSpotList(raw: any): { SavedSpotEntry }
 	if type(raw) ~= "string" or raw == "" then
 		return {}
 	end
@@ -158,26 +258,11 @@ local function decodeStringList(raw: any): { string }
 	if not ok or type(decoded) ~= "table" then
 		return {}
 	end
-	local out, seen = {}, {}
-	for _, v in ipairs(decoded) do
-		local s = tostring(v or "")
-		if s ~= "" and not seen[s] then
-			seen[s] = true
-			table.insert(out, s)
-		end
-	end
-	return out
+	return normalizeSpotList(decoded)
 end
 
-local function encodeStringList(list: { string }): string
-	local clean, seen = {}, {}
-	for _, v in ipairs(list) do
-		local s = tostring(v or "")
-		if s ~= "" and not seen[s] then
-			seen[s] = true
-			table.insert(clean, s)
-		end
-	end
+local function encodeSpotList(list: { SavedSpotEntry }): string
+	local clean = normalizeSpotList(list)
 	local ok, encoded = pcall(function()
 		return HttpService:JSONEncode(clean)
 	end)
@@ -254,7 +339,7 @@ local function getPersistentStoreFolder(): string
 	return "AutoFishConfig"
 end
 
-local function saveSpotsFile(list: { string }, selectedSpot: string)
+local function saveSpotsFile(list: { SavedSpotEntry }, selectedKey: string)
 	local writeFn = getExecFn("writefile")
 	if not writeFn then
 		return
@@ -265,11 +350,8 @@ local function saveSpotsFile(list: { string }, selectedSpot: string)
 		if makeFn and not (isFolderFn and isFolderFn(getPersistentStoreFolder())) then
 			makeFn(getPersistentStoreFolder())
 		end
-		local cleanList = decodeStringList(encodeStringList(list))
-		local cleanSelected = tostring(selectedSpot or "Auto (Saved First)")
-		if cleanSelected == "" then
-			cleanSelected = "Auto (Saved First)"
-		end
+		local cleanList = normalizeSpotList(list)
+		local cleanSelected = extractDropdownOption(selectedKey)
 		writeFn(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
 			spots = cleanList,
 			selected = cleanSelected,
@@ -277,7 +359,7 @@ local function saveSpotsFile(list: { string }, selectedSpot: string)
 	end)
 end
 
-local function loadSpotsFile(): ({ string }, string?)
+local function loadSpotsFile(): ({ SavedSpotEntry }, string?)
 	local readFn = getExecFn("readfile")
 	local isFileFn = getExecFn("isfile")
 	if not readFn or not isFileFn then
@@ -297,8 +379,16 @@ local function loadSpotsFile(): ({ string }, string?)
 	if not okDec or type(data) ~= "table" then
 		return {}, nil
 	end
-	local list = decodeStringList(HttpService:JSONEncode(data.spots or {}))
-	local selected = (type(data.selected) == "string" and data.selected ~= "") and data.selected or nil
+	local list = normalizeSpotList(data.spots or {})
+	local selected = (type(data.selected) == "string" and data.selected ~= "" and not isTableRefString(data.selected)) and data.selected or nil
+	if selected and selected ~= AUTO_SPOT_LABEL then
+		local px, py, pz = parsePosKey(selected)
+		if px and py and pz then
+			selected = makePosKey(px, py, pz)
+		else
+			selected = nil
+		end
+	end
 	return list, selected
 end
 
@@ -492,6 +582,9 @@ player:SetAttribute(attrScanReq, 0)
 player:SetAttribute(attrScanSeq, 0)
 player:SetAttribute(attrScanOk, false)
 player:SetAttribute(attrScanSpotId, "")
+player:SetAttribute(attrScanX, 0)
+player:SetAttribute(attrScanY, 0)
+player:SetAttribute(attrScanZ, 0)
 player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
@@ -509,20 +602,21 @@ if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagM
 
 local fileSpots, fileSelected = loadSpotsFile()
 do
-	local attrSpots = decodeStringList(player:GetAttribute(attrSavedSpots))
-	local merged, seen = {}, {}
-	for _, id in ipairs(fileSpots) do
-		if not seen[id] then seen[id] = true; table.insert(merged, id) end
+	local attrSpots = decodeSpotList(player:GetAttribute(attrSavedSpots))
+	local merged = normalizeSpotList(fileSpots)
+	for _, entry in ipairs(attrSpots) do
+		local pos = Vector3.new(entry.x, entry.y, entry.z)
+		local dup = false
+		for _, m in ipairs(merged) do
+			if (Vector3.new(m.x, m.y, m.z) - pos).Magnitude <= 4 then dup = true break end
+		end
+		if not dup then table.insert(merged, entry) end
 	end
-	for _, id in ipairs(attrSpots) do
-		if not seen[id] then seen[id] = true; table.insert(merged, id) end
-	end
-	player:SetAttribute(attrSavedSpots, encodeStringList(merged))
+	player:SetAttribute(attrSavedSpots, encodeSpotList(merged))
 
 	local chosenSelected = fileSelected
 	if not chosenSelected or chosenSelected == "" then
-		local curAttr = tostring(player:GetAttribute(attrSelectedSpot) or "")
-		chosenSelected = (curAttr ~= "") and curAttr or "Auto (Saved First)"
+		chosenSelected = (#merged > 0) and merged[1].key or AUTO_SPOT_LABEL
 	end
 	player:SetAttribute(attrSelectedSpot, chosenSelected)
 	saveSpotsFile(merged, chosenSelected)
@@ -547,14 +641,14 @@ end)
 
 local rayfieldWindow = nil
 local spotDropdown = nil
-local currentDropdownSelection = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+local currentDropdownSelection = extractDropdownOption(player:GetAttribute(attrSelectedSpot))
 local isApplyingSpotConfig = false
 
 local function buildSpotOptions(): { string }
-	local list = decodeStringList(player:GetAttribute(attrSavedSpots))
-	local options = { "Auto (Saved First)" }
-	for _, spotId in ipairs(list) do
-		table.insert(options, spotId)
+	local list = decodeSpotList(player:GetAttribute(attrSavedSpots))
+	local options = { AUTO_SPOT_LABEL }
+	for _, entry in ipairs(list) do
+		table.insert(options, entry.key)
 	end
 	return options
 end
@@ -569,9 +663,9 @@ end
 
 local function refreshSpotDropdown(selectTarget: string?)
 	if not spotDropdown then return end
-	local list = decodeStringList(player:GetAttribute(attrSavedSpots))
+	local list = decodeSpotList(player:GetAttribute(attrSavedSpots))
 	local options = buildSpotOptions()
-	local target = selectTarget or currentDropdownSelection
+	local target = selectTarget and extractDropdownOption(selectTarget) or currentDropdownSelection
 	local valid = false
 	for _, opt in ipairs(options) do
 		if opt == target then valid = true break end
@@ -588,7 +682,9 @@ local function refreshSpotDropdown(selectTarget: string?)
 			end
 		end
 	end
-	if not valid then target = "Auto (Saved First)" end
+	if not valid then
+		target = (#list > 0) and list[1].key or AUTO_SPOT_LABEL
+	end
 
 	isApplyingSpotConfig = true
 	currentDropdownSelection = target
@@ -631,8 +727,8 @@ local function refreshHomeStatus()
 	local activityText = computeActivityStatus()
 	local bagText = tostring(player:GetAttribute(attrBagStatus) or "0/0")
 	local bagLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0))
-	local savedCount = #decodeStringList(player:GetAttribute(attrSavedSpots))
-	local selectedSpot = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+	local savedCount = #decodeSpotList(player:GetAttribute(attrSavedSpots))
+	local selectedSpot = extractDropdownOption(player:GetAttribute(attrSelectedSpot))
 	local autoFishOn = player:GetAttribute(attrEnabled) == true and "ON" or "OFF"
 	local autoSellOn = player:GetAttribute(attrAutoSell) == true and "ON" or "OFF"
 	local autoExecOn = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
@@ -743,12 +839,10 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Flag = "SelectedFishingSpot",
 		Callback = function(selected)
 			if isApplyingSpotConfig then return end
-			local chosen = "Auto (Saved First)"
-			if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
-			elseif type(selected) == "string" and selected ~= "" then chosen = selected end
+			local chosen = extractDropdownOption(selected)
 			currentDropdownSelection = chosen
 			player:SetAttribute(attrSelectedSpot, chosen)
-			saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), chosen)
+			saveSpotsFile(decodeSpotList(player:GetAttribute(attrSavedSpots)), chosen)
 			refreshHomeStatus()
 		end,
 	})
@@ -756,19 +850,20 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	mainTab:CreateButton({
 		Name = "Remove Selected Spot",
 		Callback = function()
-			if currentDropdownSelection == "" or currentDropdownSelection == "Auto (Saved First)" then
+			if currentDropdownSelection == "" or currentDropdownSelection == AUTO_SPOT_LABEL then
 				notifyRayfield("Spot Manager", "Select a saved spot before removing.", 3)
 				return
 			end
-			local list = decodeStringList(player:GetAttribute(attrSavedSpots))
+			local list = decodeSpotList(player:GetAttribute(attrSavedSpots))
 			local nextList, removed = {}, false
-			for _, spotId in ipairs(list) do
-				if spotId == currentDropdownSelection then removed = true else table.insert(nextList, spotId) end
+			for _, entry in ipairs(list) do
+				if entry.key == currentDropdownSelection then removed = true else table.insert(nextList, entry) end
 			end
 			if removed then
-				player:SetAttribute(attrSavedSpots, encodeStringList(nextList))
-				saveSpotsFile(nextList, "Auto (Saved First)")
-				refreshSpotDropdown("Auto (Saved First)")
+				local nextSel = (#nextList > 0) and nextList[1].key or AUTO_SPOT_LABEL
+				player:SetAttribute(attrSavedSpots, encodeSpotList(nextList))
+				saveSpotsFile(nextList, nextSel)
+				refreshSpotDropdown(nextSel)
 				refreshHomeStatus()
 				notifyRayfield("Spot Manager", "Removed saved spot.", 3)
 			end
@@ -872,9 +967,8 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			MultipleOptions = false,
 			Flag = "BiomePing_" .. safeKey,
 			Callback = function(selected)
-				local chosen = "Disable"
-				if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
-				elseif type(selected) == "string" and selected ~= "" then chosen = selected end
+				local chosen = extractDropdownOption(selected)
+				if chosen == AUTO_SPOT_LABEL then chosen = "Disable" end
 				pingMap[biomeName] = normalizePingMode(chosen)
 				player:SetAttribute(attrWebhookPingJson, encodePingMap(pingMap))
 			end,
@@ -901,23 +995,18 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
-	local preLoadSelected = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
-	local preLoadSpots = decodeStringList(player:GetAttribute(attrSavedSpots))
 	pcall(function() Rayfield:LoadConfiguration() end)
 
 	local postLoadSpots, postLoadSelected = loadSpotsFile()
-	local finalSpots, seenSpot = {}, {}
-	for _, id in ipairs(postLoadSpots) do
-		if not seenSpot[id] then seenSpot[id] = true; table.insert(finalSpots, id) end
+	local finalSpots = normalizeSpotList(postLoadSpots)
+	if #finalSpots == 0 then
+		finalSpots = decodeSpotList(player:GetAttribute(attrSavedSpots))
 	end
-	for _, id in ipairs(preLoadSpots) do
-		if not seenSpot[id] then seenSpot[id] = true; table.insert(finalSpots, id) end
-	end
-	player:SetAttribute(attrSavedSpots, encodeStringList(finalSpots))
+	player:SetAttribute(attrSavedSpots, encodeSpotList(finalSpots))
 
-	local finalSelected = preLoadSelected
-	if finalSelected == "Auto (Saved First)" and postLoadSelected and postLoadSelected ~= "" then
-		finalSelected = postLoadSelected
+	local finalSelected = postLoadSelected
+	if not finalSelected or finalSelected == "" then
+		finalSelected = (#finalSpots > 0) and finalSpots[1].key or AUTO_SPOT_LABEL
 	end
 	saveSpotsFile(finalSpots, finalSelected)
 	refreshSpotDropdown(finalSelected)
@@ -938,29 +1027,33 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		lastScanSeqSeen = seq
 
 		local okScan = player:GetAttribute(attrScanOk) == true
-		local spotId = tostring(player:GetAttribute(attrScanSpotId) or "")
+		local sx = roundCoord(player:GetAttribute(attrScanX))
+		local sy = roundCoord(player:GetAttribute(attrScanY))
+		local sz = roundCoord(player:GetAttribute(attrScanZ))
 		local msg = tostring(player:GetAttribute(attrScanMsg) or "")
-		if not okScan or spotId == "" then
+		if not okScan or not sx or not sy or not sz then
 			notifyRayfield("Fishing Spot", msg ~= "" and msg or "No fishing spot found within 20 studs.", 4)
 			return
 		end
 
-		local list = decodeStringList(player:GetAttribute(attrSavedSpots))
-		for _, id in ipairs(list) do
-			if id == spotId then
-				refreshSpotDropdown(spotId)
-				refreshHomeStatus()
-				notifyRayfield("Fishing Spot", "Spot already saved: " .. spotId, 3)
-				return
+		local posKey = makePosKey(sx, sy, sz)
+		local list = decodeSpotList(player:GetAttribute(attrSavedSpots))
+		local updated = false
+		for _, entry in ipairs(list) do
+			if (Vector3.new(entry.x, entry.y, entry.z) - Vector3.new(sx, sy, sz)).Magnitude <= 4 then
+				entry.x, entry.y, entry.z, entry.key = sx, sy, sz, posKey
+				updated = true
+				break
 			end
 		end
-
-		table.insert(list, spotId)
-		player:SetAttribute(attrSavedSpots, encodeStringList(list))
-		saveSpotsFile(list, spotId)
-		refreshSpotDropdown(spotId)
+		if not updated then
+			table.insert(list, { key = posKey, x = sx, y = sy, z = sz })
+		end
+		player:SetAttribute(attrSavedSpots, encodeSpotList(list))
+		saveSpotsFile(list, posKey)
+		refreshSpotDropdown(posKey)
 		refreshHomeStatus()
-		notifyRayfield("Fishing Spot", "Saved new spot: " .. spotId, 3)
+		notifyRayfield("Fishing Spot", (updated and "Updated spot: " or "Saved new spot: ") .. posKey, 3)
 	end)
 else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
@@ -1213,6 +1306,9 @@ task.spawn(function()
 		local attrScanSeq = "__FishScanResultSeq"
 		local attrScanOk = "__FishScanResultOk"
 		local attrScanSpotId = "__FishScanResultSpotId"
+		local attrScanX = "__FishScanResultX"
+		local attrScanY = "__FishScanResultY"
+		local attrScanZ = "__FishScanResultZ"
 		local attrScanMsg = "__FishScanResultMsg"
 		local attrSavedSpots = "__FishSavedSpotsJson"
 		local attrSelectedSpot = "__FishSelectedSpot"
@@ -1221,6 +1317,7 @@ task.spawn(function()
 		local attrCatchStats = "__FishCatchStatsText"
 		local attrLastActivity = "__FishLastActivityText"
 		local sessionKey = "__OvernightAutoFish"
+		local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
 		local bridgeSession = player:GetAttribute(attrSession)
 		if type(bridgeSession) ~= "string" or bridgeSession == "" then
@@ -1248,7 +1345,7 @@ task.spawn(function()
 
 		local config = {
 			arriveDistance = 5, spotLeashDistance = 10, spotResetDistance = 1500, spotScanRadius = 20,
-			repathInterval = 0.18, stuckTime = 1.0, resultDismissDelay = 2.0, betweenCasts = 0.4,
+			savedSpotMatchRadius = 35, repathInterval = 0.18, stuckTime = 1.0, resultDismissDelay = 2.0, betweenCasts = 0.4,
 			spotBlacklistTtl = 30, maxConsecutiveFailures = 5, leftBias = 0.22, leftStopLead = 0.025,
 			minTapDelay = 0.11, maxTapDelay = 0.155, stopHoldMin = 0.12, stopHoldMax = 0.20,
 			holdSec = 0.035, reelClickEdgeMargin = 4, debugSnapshots = true,
@@ -1261,14 +1358,42 @@ task.spawn(function()
 			closeButtonNames = { "Close", "Exit", "X" }, sellStepDelay = 0.30, maxSellRounds = 100,
 		}
 
-		local function decodeStringList(raw: any): { string }
+		local function roundCoordActor(n: any): number?
+			local num = tonumber(n)
+			if not num or num ~= num or num == math.huge or num == -math.huge then return nil end
+			return math.floor(num * 100 + 0.5) / 100
+		end
+
+		local function parsePosKeyActor(raw: any): (number?, number?, number?)
+			if type(raw) ~= "string" or raw:match("^%s*table:%s*0x[%x]+") then return nil, nil, nil end
+			local sx, sy, sz = raw:match("^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
+			if not sx or not sy or not sz then return nil, nil, nil end
+			local x, y, z = roundCoordActor(sx), roundCoordActor(sy), roundCoordActor(sz)
+			if not x or not y or not z then return nil, nil, nil end
+			return x, y, z
+		end
+
+		local function decodeSavedSpots(raw: any)
 			if type(raw) ~= "string" or raw == "" then return {} end
 			local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 			if not ok or type(decoded) ~= "table" then return {} end
-			local out, seen = {}, {}
-			for _, v in ipairs(decoded) do
-				local s = tostring(v or "")
-				if s ~= "" and not seen[s] then seen[s] = true; table.insert(out, s) end
+			local out = {}
+			for _, item in ipairs(decoded) do
+				local x, y, z = nil, nil, nil
+				if type(item) == "string" then
+					x, y, z = parsePosKeyActor(item)
+				elseif type(item) == "table" then
+					x, y, z = roundCoordActor(item.x), roundCoordActor(item.y), roundCoordActor(item.z)
+					if not x or not y or not z then x, y, z = parsePosKeyActor(item.key) end
+				end
+				if x and y and z then
+					local pos = Vector3.new(x, y, z)
+					local dup = false
+					for _, e in ipairs(out) do
+						if (Vector3.new(e.x, e.y, e.z) - pos).Magnitude <= 4 then dup = true break end
+					end
+					if not dup then table.insert(out, { key = string.format("%.2f,%.2f,%.2f", x, y, z), x = x, y = y, z = z }) end
+				end
 			end
 			return out
 		end
@@ -1899,53 +2024,71 @@ task.spawn(function()
 		end
 
 		local spotBlacklist = {}
-		local function isSpotBlacklisted(spotId) local exp = spotBlacklist[spotId]; if not exp then return false end; if os.clock() >= exp then spotBlacklist[spotId] = nil; return false end; return true end
-		local function blacklistSpot(spotId, ttl) if spotId ~= nil then spotBlacklist[spotId] = os.clock() + (ttl or config.spotBlacklistTtl) end end
+		local function getSpotBlackKey(spot: Instance?): string?
+			if not spot or not spot:IsA("Model") then return nil end
+			local ok, piv = pcall(function() return spot:GetPivot() end)
+			if not ok or not piv then return nil end
+			local p = piv.Position
+			return string.format("%.1f,%.1f,%.1f", p.X, p.Y, p.Z)
+		end
+		local function isSpotBlacklisted(spot: Instance?)
+			local key = getSpotBlackKey(spot)
+			if not key then return false end
+			local exp = spotBlacklist[key]
+			if not exp then return false end
+			if os.clock() >= exp then spotBlacklist[key] = nil; return false end
+			return true
+		end
+		local function blacklistSpot(spot: Instance?, ttl)
+			local key = getSpotBlackKey(spot)
+			if key then spotBlacklist[key] = os.clock() + (ttl or config.spotBlacklistTtl) end
+		end
 		local function isSpotUsable(spot, ignoreBlacklist: boolean?)
 			if not spot or not spot.Parent or spot:GetAttribute("occupied") == true then return false end
-			local spotId = spot:GetAttribute("spotId")
-			if spotId == nil then return false end
 			if ignoreBlacklist then return true end
-			return not isSpotBlacklisted(spotId)
+			return not isSpotBlacklisted(spot)
 		end
-		local function findSpotById(targetId: string): Model?
-			if targetId == "" or targetId == "Auto (Saved First)" then return nil end
-			for _, spot in ipairs(fishingPoints:GetChildren()) do
-				if spot:IsA("Model") and tostring(spot:GetAttribute("spotId") or "") == targetId then return spot end
-			end
-			return nil
-		end
-		local function findNearestSpotWithinRadius(rootPos: Vector3, maxRadius: number)
+		local function findNearestSpotToPosition(pos: Vector3, maxRadius: number): (Model?, number)
 			local closest, closestDist = nil, math.huge
 			for _, spot in ipairs(fishingPoints:GetChildren()) do
-				if spot:IsA("Model") and spot:GetAttribute("spotId") ~= nil then
+				if spot:IsA("Model") then
 					local ok, pivot = pcall(function() return spot:GetPivot() end)
 					if ok and pivot then
-						local dist = (rootPos - pivot.Position).Magnitude
+						local dist = (pos - pivot.Position).Magnitude
 						if dist <= maxRadius and dist < closestDist then closest, closestDist = spot, dist end
 					end
 				end
 			end
 			return closest, closestDist
 		end
+		local function findSpotBySavedEntry(entry): Model?
+			if type(entry) ~= "table" then return nil end
+			local targetPos = Vector3.new(entry.x, entry.y, entry.z)
+			local nearest = findNearestSpotToPosition(targetPos, config.savedSpotMatchRadius)
+			if nearest then return nearest end
+			return findNearestSpotToPosition(targetPos, math.huge)
+		end
 		local function getPreferredSpot(rootPos: Vector3): Model?
-			local savedIds = decodeStringList(player:GetAttribute(attrSavedSpots))
-			local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
-			if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
-				local chosenSpot = findSpotById(selectedId)
-				if chosenSpot then
-					if isSpotUsable(chosenSpot, false) then return chosenSpot end
-					if isSpotUsable(chosenSpot, true) then return chosenSpot end
+			local savedEntries = decodeSavedSpots(player:GetAttribute(attrSavedSpots))
+			local selectedKey = tostring(player:GetAttribute(attrSelectedSpot) or AUTO_SPOT_LABEL)
+
+			if selectedKey ~= "" and selectedKey ~= AUTO_SPOT_LABEL then
+				local sx, sy, sz = parsePosKeyActor(selectedKey)
+				if sx and sy and sz then
+					local chosenSpot = findNearestSpotToPosition(Vector3.new(sx, sy, sz), config.savedSpotMatchRadius)
+					if chosenSpot and isSpotUsable(chosenSpot, true) then return chosenSpot end
 				end
 			end
-			for _, id in ipairs(savedIds) do
-				local savedSpot = findSpotById(id)
+
+			for _, entry in ipairs(savedEntries) do
+				local savedSpot = findNearestSpotToPosition(Vector3.new(entry.x, entry.y, entry.z), config.savedSpotMatchRadius)
 				if savedSpot and isSpotUsable(savedSpot, false) then return savedSpot end
 			end
-			for _, id in ipairs(savedIds) do
-				local savedSpot = findSpotById(id)
+			for _, entry in ipairs(savedEntries) do
+				local savedSpot = findNearestSpotToPosition(Vector3.new(entry.x, entry.y, entry.z), config.savedSpotMatchRadius)
 				if savedSpot and isSpotUsable(savedSpot, true) then return savedSpot end
 			end
+
 			local closest, closestDist = nil, math.huge
 			for _, spot in ipairs(fishingPoints:GetChildren()) do
 				if spot:IsA("Model") and isSpotUsable(spot, false) then
@@ -1971,13 +2114,17 @@ task.spawn(function()
 			if not root or not root.Parent then
 				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "Character not found to check position."); player:SetAttribute(attrScanSeq, scanResultSeq); return
 			end
-			local spot, dist = findNearestSpotWithinRadius(root.Position, config.spotScanRadius)
+			local spot, dist = findNearestSpotToPosition(root.Position, config.spotScanRadius)
 			if not spot then
 				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs."); player:SetAttribute(attrScanSeq, scanResultSeq); return
 			end
-			local spotId = tostring(spot:GetAttribute("spotId") or "")
-			player:SetAttribute(attrScanOk, spotId ~= ""); player:SetAttribute(attrScanSpotId, spotId)
-			player:SetAttribute(attrScanMsg, spotId ~= "" and string.format("Found %s (%.1f studs)", spotId, dist) or "Nearest spot has no spotId.")
+			local pivotPos = spot:GetPivot().Position
+			player:SetAttribute(attrScanOk, true)
+			player:SetAttribute(attrScanSpotId, tostring(spot:GetAttribute("spotId") or ""))
+			player:SetAttribute(attrScanX, roundCoordActor(pivotPos.X) or 0)
+			player:SetAttribute(attrScanY, roundCoordActor(pivotPos.Y) or 0)
+			player:SetAttribute(attrScanZ, roundCoordActor(pivotPos.Z) or 0)
+			player:SetAttribute(attrScanMsg, string.format("Found %.1f,%.1f,%.1f (%.1f studs)", pivotPos.X, pivotPos.Y, pivotPos.Z, dist))
 			player:SetAttribute(attrScanSeq, scanResultSeq)
 		end))
 		onCleanup(function() pcall(function() scanConn:Disconnect() end) end)
@@ -1986,11 +2133,11 @@ task.spawn(function()
 		waitForFishingSystemsReadyNoTimeout()
 
 		do
-			local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
-			if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
+			local savedEntries = decodeSavedSpots(player:GetAttribute(attrSavedSpots))
+			if #savedEntries > 0 then
 				local waitStart = os.clock()
 				while running() and (os.clock() - waitStart) < 10 do
-					if findSpotById(selectedId) then break end
+					if findSpotBySavedEntry(savedEntries[1]) then break end
 					task.wait(0.35)
 				end
 			end
@@ -2039,21 +2186,21 @@ task.spawn(function()
 				player:SetAttribute(attrLastActivity, "Walking to Spot")
 				local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot, true) or forceSellPending end)
 				if not running() then continue end
-				if not ok then if reason == "invalid" then blacklistSpot(spotId, 8); currentSpot = nil end; task.wait(0.35); continue end
+				if not ok then if reason == "invalid" then blacklistSpot(spot, 8); currentSpot = nil end; task.wait(0.35); continue end
 			end
 			waitUntilNoTimeout(function() return FishAdapter.read(FishUI).visible end, 0.1)
 			_, _, root = getCharacter()
-			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot, true) then blacklistSpot(spotId, 8); currentSpot = nil; task.wait(0.35); continue end
+			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot, true) then blacklistSpot(spot, 8); currentSpot = nil; task.wait(0.35); continue end
 			local preSnap = FishAdapter.read(FishUI)
 			if preSnap.isResultMode then dismissResultIfStuck(); task.wait(config.betweenCasts); continue end
 			if preSnap.isFishing or preSnap.isMinigameMode then task.wait(0.35); continue end
 			player:SetAttribute(attrLastActivity, "Casting")
-			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spotId, 10); currentSpot = nil; consecutiveFailures += 1; continue end
+			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spot, 10); currentSpot = nil; consecutiveFailures += 1; continue end
 			player:SetAttribute(attrLastActivity, "Reeling")
 			local status = miniCtrl.run(FishUI, reelInput)
 			setMiniActive(false)
 			if not running() then continue end
-			if status == "no_bite" or status == "cast_dropped" then blacklistSpot(spotId, 10); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue end
+			if status == "no_bite" or status == "cast_dropped" then blacklistSpot(spot, 10); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue end
 			waitUntilNoTimeout(function() local s = FishAdapter.read(FishUI); return s.isResultMode or not s.isMinigameMode end, 0.05)
 			local result = FishAdapter.read(FishUI)
 			if result.isResultMode then
