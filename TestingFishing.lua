@@ -1211,9 +1211,12 @@ run_on_actor(actor, [==[
 	local lastResetRequestClock = 0
 	local function requestGameReset()
 		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
-			local ok = pcall(function()
+			local ok, err = pcall(function()
 				GlobalPacket.ResetCharacter.send()
 			end)
+			if not ok then
+				warn("[auto fish] ResetCharacter.send failed:", err)
+			end
 			return ok
 		end
 		local char = player.Character
@@ -1235,6 +1238,9 @@ run_on_actor(actor, [==[
 
 		local nowServer = workspace:GetServerTimeNow()
 		if resetCooldownUntil > nowServer then
+			if config.debugSnapshots then
+				print("[auto fish] reset on cooldown:", math.ceil(resetCooldownUntil - nowServer), "s")
+			end
 			return false
 		end
 		if os.clock() - lastResetRequestClock < 4 then
@@ -1242,7 +1248,9 @@ run_on_actor(actor, [==[
 		end
 
 		lastResetRequestClock = os.clock()
-		pathCtrl.stop()
+		if pathCtrl and type(pathCtrl.stop) == "function" then
+			pathCtrl.stop()
+		end
 		setMiniActive(false)
 		warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
 
