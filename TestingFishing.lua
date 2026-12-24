@@ -991,14 +991,14 @@ task.spawn(function()
 
 		if kind == "spawn" then
 			content, allowedMentions = buildMention(currBiome)
-			title = "># Biome Started: " .. currBiome
+			title = "> # Biome Started: " .. currBiome
 			color = 0x57F287
 		elseif kind == "ended" then
-			title = "># Biome Ended: " .. prevBiome
+			title = "> # Biome Ended: " .. prevBiome
 			color = 0xED4245
 		else
 			content, allowedMentions = buildMention(currBiome)
-			title = string.format("Biome Webhook Test (%s)", currBiome)
+			title = string.format("> # Biome Webhook Test (%s)", currBiome)
 		end
 
 		local fields = {
