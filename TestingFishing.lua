@@ -28,6 +28,16 @@ local scriptStartClock = os.clock()
 local function fmtElapsed(sinceClock: number?): string
 	return string.format("%.2fs", math.max(0, os.clock() - (sinceClock or scriptStartClock)))
 end
+local function formatSessionTime(): string
+	local elapsed = math.max(0, os.clock() - scriptStartClock)
+	local hours = math.floor(elapsed / 3600)
+	local mins = math.floor((elapsed % 3600) / 60)
+	local secs = math.floor(elapsed % 60)
+	if hours > 0 then
+		return string.format("%dh %02dm %02ds (%.1fs)", hours, mins, secs, elapsed)
+	end
+	return string.format("%dm %02ds (%.1fs)", mins, secs, elapsed)
+end
 local function logLoadElapsed(label: string, sinceClock: number?)
 	print(string.format("[load timing] %s ready at +%s", label, fmtElapsed(sinceClock)))
 end
@@ -948,7 +958,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Flag = "BiomeWebhookDebounce",
 		Callback = function(text)
 			local num = tonumber(text) or 3
-			player:SetAttribute(attrWebhookDebounce, math.clamp(num, 0.5, 60))
+			player:SetAttribute(attrWebhookDebounce, math.clamp(num, 0, 60))
 		end,
 	})
 
@@ -1059,7 +1069,7 @@ else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
 end
 
--- Branch A (Independent): Toggleable UI Biome Scanner (1-10s) + Direct Transition Webhook Watcher
+-- Branch A (Independent): Toggleable UI Biome Scanner (interval/2) + 2-Step Merged Transition Webhook Watcher
 task.spawn(function()
 	local cachedContainer: Instance? = nil
 
@@ -1112,6 +1122,7 @@ task.spawn(function()
 	end
 
 	local lastBiomeState = nil
+	local pendingTransition = nil
 	local lastSendAt = 0
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 
@@ -1129,42 +1140,18 @@ task.spawn(function()
 		return "", { parse = {} }
 	end
 
-	local function dispatchWebhook(kind: string, prevBiome: string, currBiome: string, isTest: boolean?)
-		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		if url == "" then
-			if isTest then notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3) end
-			return
-		end
-		local debounceSec = math.clamp(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3, 0.5, 60)
-		local now = os.clock()
-		if not isTest and (now - lastSendAt < debounceSec) then return end
-		lastSendAt = now
-
+	local function buildEmbed(kind: string, prevBiome: string, currBiome: string)
 		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		local content, allowedMentions = "", { parse = {} }
 		local title, color = "", 0x5865F2
 
 		if kind == "spawn" then
-			content, allowedMentions = buildMention(currBiome)
-			title = " **Biome Started**: " .. currBiome
+			title = "**Biome Started**: " .. currBiome
 			color = 0x57F287
 		elseif kind == "ended" then
 			title = "> **Biome Ended**: " .. prevBiome
 			color = 0xED4245
 		else
-			content, allowedMentions = buildMention(currBiome)
 			title = string.format("> **Biome Webhook Test** (%s)", currBiome)
-		end
-
-		local function formatSessionTime(): string
-			local elapsed = math.max(0, os.clock() - scriptStartClock)
-			local hours = math.floor(elapsed / 3600)
-			local mins = math.floor((elapsed % 3600) / 60)
-			local secs = math.floor(elapsed % 60)
-			if hours > 0 then
-				return string.format("%dh %02dm %02ds (%.1fs)", hours, mins, secs, elapsed)
-			end
-			return string.format("%dm %02ds (%.1fs)", mins, secs, elapsed)
 		end
 
 		local fields = {
@@ -1174,15 +1161,59 @@ task.spawn(function()
 			table.insert(fields, { name = "Private Server", value = psLink, inline = false })
 		end
 
+		return {
+			title = title,
+			description = string.format("**%s** -> **%s**", prevBiome, currBiome),
+			color = color,
+			fields = fields,
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}
+	end
+
+	local function flushTransitions(transitions, isTest: boolean?)
+		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if url == "" then
+			if isTest then notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3) end
+			return
+		end
+		local debounceSec = math.clamp(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3, 0, 60)
+		local now = os.clock()
+		if not isTest and debounceSec > 0 and (now - lastSendAt < debounceSec) then
+			return
+		end
+		lastSendAt = now
+
+		local embeds = {}
+		local mentionContent, allowedMentions = "", { parse = {} }
+
+		for _, tr in ipairs(transitions) do
+			if tr.kind == "test" then
+				mentionContent, allowedMentions = buildMention(tr.curr)
+				table.insert(embeds, buildEmbed("test", tr.prev, tr.curr))
+			elseif tr.kind == "single" then
+				if tr.curr ~= "NORMAL" then
+					mentionContent, allowedMentions = buildMention(tr.curr)
+					table.insert(embeds, buildEmbed("spawn", tr.prev, tr.curr))
+				elseif tr.prev ~= "NORMAL" then
+					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
+				end
+			elseif tr.kind == "merged" then
+				-- Ended always comes before Started in a combined post
+				if tr.prev ~= "NORMAL" then
+					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
+				end
+				if tr.curr ~= "NORMAL" then
+					mentionContent, allowedMentions = buildMention(tr.curr)
+					table.insert(embeds, buildEmbed("spawn", tr.prev, tr.curr))
+				end
+			end
+		end
+
+		if #embeds == 0 then return end
+
 		local body = HttpService:JSONEncode({
-			content = content,
-			embeds = {{
-				title = title,
-				description = string.format("**%s** -> **%s**", prevBiome, currBiome),
-				color = color,
-				fields = fields,
-				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-			}},
+			content = mentionContent,
+			embeds = embeds,
 			allowed_mentions = allowedMentions,
 		})
 
@@ -1190,20 +1221,31 @@ task.spawn(function()
 			local ok, res = httpPostJson(url, body)
 			if not ok then
 				warn("[biome webhook] post failed:", res)
+			elseif type(res) == "table" and res.StatusCode and (res.StatusCode < 200 or res.StatusCode >= 300) then
+				warn("[biome webhook] discord rejected:", res.StatusCode, res.Body)
 			elseif isTest then
 				notifyRayfield("Biome Webhook", "Test webhook sent.", 3)
 			end
 		end)
 	end
 
+	local function triggerTestWebhookNow()
+		local sample = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "WINDY"
+		flushTransitions({ { kind = "test", prev = "NORMAL", curr = sample } }, true)
+	end
+
+	local testWebhookConn = player:GetAttributeChangedSignal(attrWebhookTestReq):Connect(function()
+		if player:GetAttribute(attrSession) ~= bridgeSession then return end
+		local req = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
+		if req ~= lastTestSeen then
+			lastTestSeen = req
+			triggerTestWebhookNow()
+		end
+	end)
+
 	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
 		local okLoop, loopErr = pcall(function()
-			local testReq = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
-			if testReq ~= lastTestSeen then
-				lastTestSeen = testReq
-				local sample = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "WINDY"
-				dispatchWebhook("test", "NORMAL", sample, true)
-			end
+			lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or lastTestSeen
 
 			if player:GetAttribute(attrBiomeScanEnabled) ~= false then
 				local curr = scanUiBiome()
@@ -1214,15 +1256,31 @@ task.spawn(function()
 					end
 					if lastBiomeState == nil then
 						lastBiomeState = curr
+					elseif pendingTransition then
+						if curr ~= pendingTransition.curr then
+							local merged = {
+								kind = "merged",
+								prev = pendingTransition.prev,
+								curr = curr,
+							}
+							pendingTransition = nil
+							lastBiomeState = curr
+							flushTransitions({ merged }, false)
+						else
+							local single = {
+								kind = "single",
+								prev = pendingTransition.prev,
+								curr = pendingTransition.curr,
+							}
+							pendingTransition = nil
+							lastBiomeState = curr
+							flushTransitions({ single }, false)
+						end
 					elseif curr ~= lastBiomeState then
-						local prev = lastBiomeState
-						lastBiomeState = curr
-						if prev ~= "NORMAL" then
-							dispatchWebhook("ended", prev, curr, false)
-						end
-						if curr ~= "NORMAL" then
-							dispatchWebhook("spawn", prev, curr, false)
-						end
+						pendingTransition = {
+							prev = lastBiomeState,
+							curr = curr,
+						}
 					end
 				end
 			end
@@ -1231,8 +1289,10 @@ task.spawn(function()
 			warn("[biome scanner]", loopErr)
 		end
 		local interval = math.clamp(tonumber(player:GetAttribute(attrBiomeScanInterval)) or 3, 1, 10)
-		task.wait(interval)
+		task.wait(math.max(0.5, interval / 2))
 	end
+
+	pcall(function() testWebhookConn:Disconnect() end)
 end)
 
 -- Branch B (Independent): Host VIM Bridge
