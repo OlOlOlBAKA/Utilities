@@ -2398,4 +2398,4 @@ run_on_actor(actor, [==[
 
 	cleanupAll()
 	print("[auto fish] stopped | caught", catches, "| failures", failures)
-]==]
+]==])
