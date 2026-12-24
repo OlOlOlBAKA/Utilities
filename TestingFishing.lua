@@ -1156,7 +1156,7 @@ task.spawn(function()
 			title = string.format("> **Biome Webhook Test** (%s)", currBiome)
 		end
 
-				local function formatSessionTime(): string
+		local function formatSessionTime(): string
 			local elapsed = math.max(0, os.clock() - scriptStartClock)
 			local hours = math.floor(elapsed / 3600)
 			local mins = math.floor((elapsed % 3600) / 60)
@@ -1217,10 +1217,11 @@ task.spawn(function()
 					elseif curr ~= lastBiomeState then
 						local prev = lastBiomeState
 						lastBiomeState = curr
+						if prev ~= "NORMAL" then
+							dispatchWebhook("ended", prev, curr, false)
+						end
 						if curr ~= "NORMAL" then
 							dispatchWebhook("spawn", prev, curr, false)
-						else
-							dispatchWebhook("ended", prev, curr, false)
 						end
 					end
 				end
