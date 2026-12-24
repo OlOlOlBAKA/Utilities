@@ -109,16 +109,30 @@ local function normalizeBiomeName(raw: any): string?
 	if type(raw) ~= "string" then
 		return nil
 	end
-	local s = raw:match("^%[%s*(.-)%s*%]$") or raw
-	s = s:gsub("^%s+", ""):gsub("%s+$", ""):upper():gsub("%s+", " ")
+	local s = raw:gsub("^%s+", ""):gsub("%s+$", "")
 	if s == "" then
 		return nil
+	end
+	local hadBrackets = (s:match("^%[%[.-%]%]$") ~= nil) or (s:match("^%[.-%]$") ~= nil)
+	s = s:gsub("^%[%s*", ""):gsub("%s*%]$", "")
+	s = s:upper():gsub("%s+", " ")
+	if s == "" then
+		return nil
+	end
+	if s:find("ERRORWHILERETRIEVINGTIME", 1, true) or s:find("RETRIEVING", 1, true) or s == "DAY" or s == "NIGHT" or s:match("^V%d+%.%d+") then
+		return nil
+	end
+	if KNOWN_BIOMES[s] then
+		return s
 	end
 	if s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
 		return "GLITCHED"
 	end
-	if KNOWN_BIOMES[s] then
-		return s
+	local digitCount = select(2, s:gsub("%d", ""))
+	local alphaCount = select(2, s:gsub("%a", ""))
+	local symbolCount = select(2, s:gsub("[^%w%s]", ""))
+	if #s >= 8 and digitCount >= 2 and (symbolCount >= 2 or (hadBrackets and alphaCount >= 1)) then
+		return "GLITCHED"
 	end
 	return nil
 end
