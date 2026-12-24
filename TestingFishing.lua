@@ -655,17 +655,17 @@ end
 local scanSignalConn = nil
 if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "function" then
 	rayfieldWindow = Rayfield:CreateWindow({
-		Name = "AutoFish",
-		LoadingTitle = "AutoFish",
-		LoadingSubtitle = "Rayfield Config",
+		Name = "Biome Macro",
+		LoadingTitle = "Loading System...",
+		LoadingSubtitle = "Checking Configuration...",
 		ConfigurationSaving = { Enabled = true, FolderName = "AutoFishConfig", FileName = "RayfieldSettings" },
 		KeySystem = false,
 	})
 
-	local homeTab = rayfieldWindow:CreateTab("Home", 4483362458)
-	local mainTab = rayfieldWindow:CreateTab("Main", 4483362458)
-	local miscTab = rayfieldWindow:CreateTab("Misc", 4483362458)
-	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook", 4483362458)
+	local homeTab = rayfieldWindow:CreateTab("Home")
+	local mainTab = rayfieldWindow:CreateTab("Main")
+	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook")
+	local miscTab = rayfieldWindow:CreateTab("Misc")
 
 	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL (Scan: ON 3s)")
 	homeActivityLabel = homeTab:CreateLabel("Activity Status: Fishing")
@@ -693,7 +693,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	mainTab:CreateToggle({
-		Name = "AutoFish",
+		Name = "Auto Fish",
 		CurrentValue = player:GetAttribute(attrEnabled) ~= false,
 		Flag = "AutoFishEnabled",
 		Callback = function(val)
@@ -705,7 +705,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	mainTab:CreateToggle({
-		Name = "AutoSell",
+		Name = "Auto Sell",
 		CurrentValue = player:GetAttribute(attrAutoSell) == true,
 		Flag = "AutoSellEnabled",
 		Callback = function(val)
@@ -776,7 +776,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateToggle({
-		Name = "Biome UI Scan",
+		Name = "Biome Detection",
 		CurrentValue = player:GetAttribute(attrBiomeScanEnabled) ~= false,
 		Flag = "BiomeScanEnabled",
 		Callback = function(val)
@@ -786,7 +786,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateSlider({
-		Name = "Biome UI Scan Interval (sec)",
+		Name = "Scan Interval (seconds)",
 		Range = { 1, 10 },
 		Increment = 1,
 		Suffix = "s",
@@ -800,7 +800,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateToggle({
-		Name = "AutoExec on Teleport",
+		Name = "Auto Execute",
 		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
 		Flag = "AutoExecEnabled",
 		Callback = function(val)
@@ -813,7 +813,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateButton({
-		Name = "Re-arm AutoExec Queue Now",
+		Name = "Re-arm Auto Execute Queue Now",
 		Callback = function()
 			local enabled = player:GetAttribute(attrAutoExec) ~= false
 			armHostQueueOnTeleport(enabled)
