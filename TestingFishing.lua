@@ -1,6 +1,18 @@
 local AUTO_EXEC_URL = "https://raw.githubusercontent.com/OlOlOlBAKA/Utilities/refs/heads/main/TestingFishing.lua"
 
-local env = (type(getgenv) == "function" and getgenv()) or _G
+local function getEnv()
+	return (type(getgenv) == "function" and getgenv()) or _G
+end
+
+local function getExecFn(name: string)
+	local env = getEnv()
+	if type(env[name]) == "function" then
+		return env[name]
+	end
+	return nil
+end
+
+local env = getEnv()
 local runSessionId = tostring(os.clock()) .. "_" .. tostring(math.random(100000, 999999))
 local currentJobMarker = tostring(game.JobId)
 
@@ -76,24 +88,9 @@ local attrLastActivity = "__FishLastActivityText"
 local sessionKey = "__OvernightAutoFish"
 
 local BIOME_LIST = {
-	"NORMAL",
-	"WINDY",
-	"SNOWY",
-	"RAINY",
-	"SANDSTORM",
-	"HELL",
-	"STARFALL",
-	"HEAVEN",
-	"LOST_FOREST",
-	"LOST FOREST",
-	"CORRUPTION",
-	"NULL",
-	"GLITCHED",
-	"DREAMSPACE",
-	"CYBERSPACE",
-	"SINGULARITY",
-	"THE_RADIANT_FOREST",
-	"THE RADIANT FOREST",
+	"NORMAL", "WINDY", "SNOWY", "RAINY", "SANDSTORM", "HELL", "STARFALL", "HEAVEN",
+	"LOST_FOREST", "LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
+	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE_RADIANT_FOREST", "THE RADIANT FOREST",
 }
 
 local KNOWN_BIOMES = {}
@@ -139,8 +136,7 @@ local function decodeStringList(raw: any): { string }
 	if not ok or type(decoded) ~= "table" then
 		return {}
 	end
-	local out = {}
-	local seen = {}
+	local out, seen = {}, {}
 	for _, v in ipairs(decoded) do
 		local s = tostring(v or "")
 		if s ~= "" and not seen[s] then
@@ -152,8 +148,7 @@ local function decodeStringList(raw: any): { string }
 end
 
 local function encodeStringList(list: { string }): string
-	local clean = {}
-	local seen = {}
+	local clean, seen = {}, {}
 	for _, v in ipairs(list) do
 		local s = tostring(v or "")
 		if s ~= "" and not seen[s] then
@@ -205,14 +200,17 @@ local function getPersistentStoreFolder(): string
 end
 
 local function saveSpotsFile(list: { string }, selectedSpot: string)
-	if type(writefile) ~= "function" then
+	local writeFn = getExecFn("writefile")
+	if not writeFn then
 		return
 	end
 	pcall(function()
-		if type(makefolder) == "function" and not (type(isfolder) == "function" and isfolder(getPersistentStoreFolder())) then
-			makefolder(getPersistentStoreFolder())
+		local makeFn = getExecFn("makefolder")
+		local isFolderFn = getExecFn("isfolder")
+		if makeFn and not (isFolderFn and isFolderFn(getPersistentStoreFolder())) then
+			makeFn(getPersistentStoreFolder())
 		end
-		writefile(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
+		writeFn(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
 			spots = list,
 			selected = selectedSpot,
 		}))
@@ -220,14 +218,16 @@ local function saveSpotsFile(list: { string }, selectedSpot: string)
 end
 
 local function loadSpotsFile(): ({ string }, string?)
-	if type(readfile) ~= "function" or type(isfile) ~= "function" then
+	local readFn = getExecFn("readfile")
+	local isFileFn = getExecFn("isfile")
+	if not readFn or not isFileFn then
 		return {}, nil
 	end
 	local path = getPersistentStoreFolder() .. "/SavedSpots.json"
-	if not isfile(path) then
+	if not isFileFn(path) then
 		return {}, nil
 	end
-	local ok, raw = pcall(readfile, path)
+	local ok, raw = pcall(readFn, path)
 	if not ok or type(raw) ~= "string" or raw == "" then
 		return {}, nil
 	end
@@ -243,9 +243,10 @@ local function loadSpotsFile(): ({ string }, string?)
 end
 
 local function httpPostJson(url: string, body: string)
-	local req = (type(request) == "function" and request)
-		or (type(http_request) == "function" and http_request)
-		or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+	local g = getEnv()
+	local req = getExecFn("request")
+		or getExecFn("http_request")
+		or (type(g.syn) == "table" and type(g.syn.request) == "function" and g.syn.request)
 	if req then
 		return pcall(req, {
 			Url = url,
@@ -260,9 +261,7 @@ local function httpPostJson(url: string, body: string)
 end
 
 local function armHostQueueOnTeleport(enabledFlag: boolean)
-	local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
-		or (type(queueteport) == "function" and queueteport)
-		or nil
+	local queueFn = getExecFn("queue_on_teleport") or getExecFn("queueteport")
 	if not queueFn then
 		warn("[auto execute] queue_on_teleport not available on host")
 		return
@@ -342,102 +341,81 @@ local function createVimReelInput()
 end
 
 local function getActorsList()
-	if type(getallactors) == "function" then
-		local ok, list = pcall(getallactors)
-		if ok and type(list) == "table" then
-			return list
-		end
-	end
-	if type(get_actors) == "function" then
-		local ok, list = pcall(get_actors)
-		if ok and type(list) == "table" then
-			return list
-		end
-	end
-	if type(getactors) == "function" then
-		local ok, list = pcall(getactors)
-		if ok and type(list) == "table" then
-			return list
+	for _, fnName in ipairs({ "getallactors", "get_actors", "getactors" }) do
+		local fn = getExecFn(fnName)
+		if fn then
+			local ok, list = pcall(fn)
+			if ok and type(list) == "table" then
+				return list
+			end
 		end
 	end
 	return {}
 end
 
-local function unwrapActorEntry(v: any): (any, string, Instance?)
-	if typeof(v) == "Instance" then
-		return v, tostring(v.Name or ""), v
+local function readActorName(entry: any): string
+	if typeof(entry) == "Instance" then
+		return tostring(entry.Name or "")
 	end
-
-	local inst: Instance? = nil
-	if type(v) == "table" then
-		if typeof(v.Actor) == "Instance" then
-			inst = v.Actor
-		elseif typeof(v.Instance) == "Instance" then
-			inst = v.Instance
+	if type(entry) == "table" then
+		if typeof(entry.Actor) == "Instance" then
+			return tostring(entry.Actor.Name or "")
+		end
+		if type(entry.Name) == "string" then
+			return entry.Name
 		end
 	end
-
-	if not inst then
-		for _, methodName in ipairs({ "GetActor", "get_actor", "ToInstance", "GetInstance" }) do
-			local ok, res = pcall(function()
-				local fn = v[methodName]
-				if type(fn) == "function" then
-					return fn(v)
-				end
-				return nil
-			end)
-			if ok and typeof(res) == "Instance" then
-				inst = res
-				break
+	for _, fnName in ipairs({ "GetActor", "get_actor", "GetInstance", "ToInstance" }) do
+		local ok, obj = pcall(function()
+			local m = entry[fnName]
+			if type(m) == "function" then
+				return m(entry)
 			end
-		end
-	end
-
-	local name = ""
-	if inst then
-		name = tostring(inst.Name or "")
-	elseif type(v) == "table" and type(v.Name) == "string" then
-		name = v.Name
-	else
-		local okName, n = pcall(function()
-			return v.Name
+			return nil
 		end)
-		if okName and type(n) == "string" then
-			name = n
+		if ok and typeof(obj) == "Instance" then
+			return tostring(obj.Name or "")
 		end
 	end
-
-	return v, name, inst
+	local okName, nameVal = pcall(function()
+		return entry.Name
+	end)
+	if okName and type(nameVal) == "string" then
+		return nameVal
+	end
+	return ""
 end
 
 local function findActor(name: string)
+	local list = getActorsList()
 	local targetLow = string.lower(name)
-	for _, v in ipairs(getActorsList()) do
-		local entry, actorName, inst = unwrapActorEntry(v)
-		if actorName == name or string.lower(actorName) == targetLow then
-			return entry, nil, inst
+	for _, entry in ipairs(list) do
+		local n = readActorName(entry)
+		if n == name or string.lower(n) == targetLow then
+			return entry
 		end
 	end
-	return nil, name .. " actor not found", nil
-end
-
-local function waitForActorNoTimeout(name: string)
-	local aStart = os.clock()
-	local actor, err = findActor(name)
-	local lastLog = 0
-	while not actor do
-		if os.clock() - lastLog >= 5 then
-			lastLog = os.clock()
-			print("[ready gate] waiting actor:", name, err or "", "| +" .. fmtElapsed())
-		end
-		task.wait(0.4)
-		actor, err = findActor(name)
+	if #list == 1 then
+		return list[1]
 	end
-	logLoadElapsed("actor:" .. name, aStart)
-	return actor
+	return nil, name .. " actor not found (count=" .. tostring(#list) .. ")"
 end
 
-local actor = waitForActorNoTimeout("ClientHandlers")
+local function runActorSafe(actorObj: any, code: string): boolean
+	if not actorObj or type(code) ~= "string" then
+		return false
+	end
+	local fn = getExecFn("run_on_actor")
+	if not fn then
+		return false
+	end
+	local ok, err = pcall(fn, actorObj, code)
+	if not ok then
+		warn("[run_on_actor]", err)
+		return false
+	end
+	return true
+end
 
 local bridgeSession = HttpService:GenerateGUID(false)
 player:SetAttribute(attrSession, bridgeSession)
@@ -458,24 +436,12 @@ player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
 
-if type(player:GetAttribute(attrBagStatus)) ~= "string" then
-	player:SetAttribute(attrBagStatus, "0/0")
-end
-if type(player:GetAttribute(attrCatchStats)) ~= "string" then
-	player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
-end
-if type(player:GetAttribute(attrLastActivity)) ~= "string" then
-	player:SetAttribute(attrLastActivity, "Starting")
-end
-if player:GetAttribute(attrAutoExec) == nil then
-	player:SetAttribute(attrAutoExec, true)
-end
-if player:GetAttribute(attrAutoSell) == nil then
-	player:SetAttribute(attrAutoSell, false)
-end
-if player:GetAttribute(attrBagMaxLimit) == nil then
-	player:SetAttribute(attrBagMaxLimit, 0)
-end
+if type(player:GetAttribute(attrBagStatus)) ~= "string" then player:SetAttribute(attrBagStatus, "0/0") end
+if type(player:GetAttribute(attrCatchStats)) ~= "string" then player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0") end
+if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttribute(attrLastActivity, "Starting") end
+if player:GetAttribute(attrAutoExec) == nil then player:SetAttribute(attrAutoExec, true) end
+if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSell, false) end
+if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
 if type(player:GetAttribute(attrSavedSpots)) ~= "string" then
 	local fileSpots, fileSelected = loadSpotsFile()
 	player:SetAttribute(attrSavedSpots, encodeStringList(fileSpots))
@@ -483,21 +449,11 @@ if type(player:GetAttribute(attrSavedSpots)) ~= "string" then
 		player:SetAttribute(attrSelectedSpot, fileSelected)
 	end
 end
-if type(player:GetAttribute(attrSelectedSpot)) ~= "string" then
-	player:SetAttribute(attrSelectedSpot, "Auto (Saved First)")
-end
-if type(player:GetAttribute(attrWebhookUrl)) ~= "string" then
-	player:SetAttribute(attrWebhookUrl, "")
-end
-if type(player:GetAttribute(attrWebhookRoleId)) ~= "string" then
-	player:SetAttribute(attrWebhookRoleId, "")
-end
-if tonumber(player:GetAttribute(attrWebhookDebounce)) == nil then
-	player:SetAttribute(attrWebhookDebounce, 3)
-end
-if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then
-	player:SetAttribute(attrWebhookPingJson, encodePingMap({}))
-end
+if type(player:GetAttribute(attrSelectedSpot)) ~= "string" then player:SetAttribute(attrSelectedSpot, "Auto (Saved First)") end
+if type(player:GetAttribute(attrWebhookUrl)) ~= "string" then player:SetAttribute(attrWebhookUrl, "") end
+if type(player:GetAttribute(attrWebhookRoleId)) ~= "string" then player:SetAttribute(attrWebhookRoleId, "") end
+if tonumber(player:GetAttribute(attrWebhookDebounce)) == nil then player:SetAttribute(attrWebhookDebounce, 3) end
+if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then player:SetAttribute(attrWebhookPingJson, encodePingMap({})) end
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
 
@@ -526,11 +482,7 @@ end
 local function notifyRayfield(title: string, content: string, duration: number?)
 	if okRayfield and type(Rayfield) == "table" and type(Rayfield.Notify) == "function" then
 		pcall(function()
-			Rayfield:Notify({
-				Title = title,
-				Content = content,
-				Duration = duration or 4,
-			})
+			Rayfield:Notify({ Title = title, Content = content, Duration = duration or 4 })
 		end)
 	end
 end
@@ -541,49 +493,39 @@ local function refreshSpotDropdown(selectTarget: string?)
 	local target = selectTarget or currentDropdownSelection
 	local valid = false
 	for _, opt in ipairs(options) do
-		if opt == target then
-			valid = true
-			break
-		end
+		if opt == target then valid = true break end
 	end
-	if not valid then
-		target = "Auto (Saved First)"
-	end
+	if not valid then target = "Auto (Saved First)" end
 	currentDropdownSelection = target
 	player:SetAttribute(attrSelectedSpot, target)
 	saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), target)
-	pcall(function()
-		spotDropdown:Refresh(options, true)
-		spotDropdown:Set({ target })
-	end)
+	if type(spotDropdown.Refresh) == "function" then
+		pcall(function() spotDropdown:Refresh(options, true) end)
+	end
+	if type(spotDropdown.Set) == "function" then
+		pcall(function() spotDropdown:Set({ target }) end)
+	end
 end
 
 local function computeActivityStatus(): string
-	if player:GetAttribute(attrSelling) == true then
-		return "Selling"
-	end
-	if player:GetAttribute(attrEnabled) ~= true then
-		return "Paused"
-	end
-	if player:GetAttribute(attrActive) == true then
-		return "Fishing (Minigame)"
-	end
+	if player:GetAttribute(attrSelling) == true then return "Selling" end
+	if player:GetAttribute(attrEnabled) ~= true then return "Paused" end
+	if player:GetAttribute(attrActive) == true then return "Fishing (Minigame)" end
 	return "Fishing"
 end
 
 local function getCurrentBiomeDisplay(): string
-	local gEnv = type(getgenv) == "function" and getgenv() or _G
-	local norm = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME)
-	return norm or "NORMAL"
+	local gEnv = getEnv()
+	return normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME) or "NORMAL"
 end
 
-local homeBiomeLabel = nil
-local homeActivityLabel = nil
-local homeBagLabel = nil
-local homeSpotLabel = nil
-local homeFlagsLabel = nil
-local homeStatsLabel = nil
-local homeWebhookLabel = nil
+local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsLabel, homeStatsLabel, homeWebhookLabel
+
+local function setLabelSafe(lbl, text: string)
+	if lbl and type(lbl.Set) == "function" then
+		pcall(function() lbl:Set(text) end)
+	end
+end
 
 local function refreshHomeStatus()
 	local biomeText = getCurrentBiomeDisplay()
@@ -599,19 +541,15 @@ local function refreshHomeStatus()
 	local lastAct = tostring(player:GetAttribute(attrLastActivity) or "-")
 	local hasWebhook = tostring(player:GetAttribute(attrWebhookUrl) or "") ~= ""
 	local jobShort = tostring(game.JobId)
-	if #jobShort > 12 then
-		jobShort = jobShort:sub(1, 12) .. "..."
-	end
+	if #jobShort > 12 then jobShort = jobShort:sub(1, 12) .. "..." end
 
-	pcall(function()
-		if homeBiomeLabel then homeBiomeLabel:Set("Biome: " .. biomeText) end
-		if homeActivityLabel then homeActivityLabel:Set("Activity Status: " .. activityText .. " (" .. lastAct .. ")") end
-		if homeBagLabel then homeBagLabel:Set("Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game")) end
-		if homeSpotLabel then homeSpotLabel:Set("Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount)) end
-		if homeFlagsLabel then homeFlagsLabel:Set(string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn)) end
-		if homeStatsLabel then homeStatsLabel:Set("Session: " .. statsText .. " | Uptime: " .. fmtElapsed()) end
-		if homeWebhookLabel then homeWebhookLabel:Set("Webhook: " .. (hasWebhook and "Configured" or "Not Set") .. " | Job: " .. (jobShort ~= "" and jobShort or "Studio")) end
-	end)
+	setLabelSafe(homeBiomeLabel, "Biome: " .. biomeText)
+	setLabelSafe(homeActivityLabel, "Activity Status: " .. activityText .. " (" .. lastAct .. ")")
+	setLabelSafe(homeBagLabel, "Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game"))
+	setLabelSafe(homeSpotLabel, "Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount))
+	setLabelSafe(homeFlagsLabel, string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn))
+	setLabelSafe(homeStatsLabel, "Session: " .. statsText .. " | Uptime: " .. fmtElapsed())
+	setLabelSafe(homeWebhookLabel, "Webhook: " .. (hasWebhook and "Configured" or "Not Set") .. " | Job: " .. (jobShort ~= "" and jobShort or "Studio"))
 end
 
 local scanSignalConn = nil
@@ -620,11 +558,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Name = "AutoFish",
 		LoadingTitle = "AutoFish",
 		LoadingSubtitle = "Rayfield Config",
-		ConfigurationSaving = {
-			Enabled = true,
-			FolderName = "AutoFishConfig",
-			FileName = "RayfieldSettings",
-		},
+		ConfigurationSaving = { Enabled = true, FolderName = "AutoFishConfig", FileName = "RayfieldSettings" },
 		KeySystem = false,
 	})
 
@@ -665,9 +599,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Callback = function(val)
 			local state = val == true
 			player:SetAttribute(attrEnabled, state)
-			if not state then
-				player:SetAttribute(attrActive, false)
-			end
+			if not state then player:SetAttribute(attrActive, false) end
 			refreshHomeStatus()
 		end,
 	})
@@ -711,11 +643,8 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Flag = "SelectedFishingSpot",
 		Callback = function(selected)
 			local chosen = "Auto (Saved First)"
-			if type(selected) == "table" and selected[1] then
-				chosen = tostring(selected[1])
-			elseif type(selected) == "string" and selected ~= "" then
-				chosen = selected
-			end
+			if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
+			elseif type(selected) == "string" and selected ~= "" then chosen = selected end
 			currentDropdownSelection = chosen
 			player:SetAttribute(attrSelectedSpot, chosen)
 			saveSpotsFile(decodeStringList(player:GetAttribute(attrSavedSpots)), chosen)
@@ -731,18 +660,12 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 				return
 			end
 			local list = decodeStringList(player:GetAttribute(attrSavedSpots))
-			local nextList = {}
-			local removed = false
+			local nextList, removed = {}, false
 			for _, spotId in ipairs(list) do
-				if spotId == currentDropdownSelection then
-					removed = true
-				else
-					table.insert(nextList, spotId)
-				end
+				if spotId == currentDropdownSelection then removed = true else table.insert(nextList, spotId) end
 			end
 			if removed then
-				local encoded = encodeStringList(nextList)
-				player:SetAttribute(attrSavedSpots, encoded)
+				player:SetAttribute(attrSavedSpots, encodeStringList(nextList))
 				saveSpotsFile(nextList, "Auto (Saved First)")
 				refreshSpotDropdown("Auto (Saved First)")
 				refreshHomeStatus()
@@ -809,11 +732,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
-	local function setBiomePingMode(biomeName: string, mode: string)
-		pingMap[biomeName] = normalizePingMode(mode)
-		player:SetAttribute(attrWebhookPingJson, encodePingMap(pingMap))
-	end
-
 	for _, biomeName in ipairs(BIOME_LIST) do
 		local curMode = normalizePingMode(pingMap[biomeName])
 		webhookTab:CreateDropdown({
@@ -824,12 +742,10 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			Flag = "BiomePing_" .. biomeName:gsub("%s+", "_"),
 			Callback = function(selected)
 				local chosen = "Disable"
-				if type(selected) == "table" and selected[1] then
-					chosen = tostring(selected[1])
-				elseif type(selected) == "string" and selected ~= "" then
-					chosen = selected
-				end
-				setBiomePingMode(biomeName, chosen)
+				if type(selected) == "table" and selected[1] then chosen = tostring(selected[1])
+				elseif type(selected) == "string" and selected ~= "" then chosen = selected end
+				pingMap[biomeName] = normalizePingMode(chosen)
+				player:SetAttribute(attrWebhookPingJson, encodePingMap(pingMap))
 			end,
 		})
 	end
@@ -842,23 +758,15 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
-	pcall(function()
-		Rayfield:LoadConfiguration()
-	end)
+	pcall(function() Rayfield:LoadConfiguration() end)
 
 	local savedFromFlag = decodeStringList(player:GetAttribute(attrSavedSpots))
 	local fileSpots, fileSelected = loadSpotsFile()
-	if #savedFromFlag == 0 and #fileSpots > 0 then
-		savedFromFlag = fileSpots
-	end
+	if #savedFromFlag == 0 and #fileSpots > 0 then savedFromFlag = fileSpots end
 	player:SetAttribute(attrSavedSpots, encodeStringList(savedFromFlag))
 	local initialSelected = tostring(player:GetAttribute(attrSelectedSpot) or "")
-	if initialSelected == "" and fileSelected then
-		initialSelected = fileSelected
-	end
-	if initialSelected == "" then
-		initialSelected = "Auto (Saved First)"
-	end
+	if initialSelected == "" and fileSelected then initialSelected = fileSelected end
+	if initialSelected == "" then initialSelected = "Auto (Saved First)" end
 	saveSpotsFile(savedFromFlag, initialSelected)
 	refreshSpotDropdown(initialSelected)
 	refreshHomeStatus()
@@ -880,25 +788,19 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		local okScan = player:GetAttribute(attrScanOk) == true
 		local spotId = tostring(player:GetAttribute(attrScanSpotId) or "")
 		local msg = tostring(player:GetAttribute(attrScanMsg) or "")
-
 		if not okScan or spotId == "" then
 			notifyRayfield("Fishing Spot", msg ~= "" and msg or "No fishing spot found within 20 studs.", 4)
 			return
 		end
 
 		local list = decodeStringList(player:GetAttribute(attrSavedSpots))
-		local exists = false
 		for _, id in ipairs(list) do
 			if id == spotId then
-				exists = true
-				break
+				refreshSpotDropdown(spotId)
+				refreshHomeStatus()
+				notifyRayfield("Fishing Spot", "Spot already saved: " .. spotId, 3)
+				return
 			end
-		end
-		if exists then
-			refreshSpotDropdown(spotId)
-			refreshHomeStatus()
-			notifyRayfield("Fishing Spot", "Spot already saved: " .. spotId, 3)
-			return
 		end
 
 		table.insert(list, spotId)
@@ -912,45 +814,48 @@ else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
 end
 
--- Biome RPC Actor Hook + Discord Webhook Watcher (Spawn / End only)
-do
-	local rpcPayload = [[
-		local okMod, mod = pcall(function()
-			local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
-			return m and m:FindFirstChild("BloxstrapRPC")
-		end)
-		if not okMod or not mod or not mod:IsA("ModuleScript") then return end
-		local okReq, rpc = pcall(require, mod)
-		if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then return end
-		local gEnv = type(getgenv) == "function" and getgenv() or _G
-		if type(hookfunction) == "function" and not gEnv.__FISH_RPC_HOOKED then
-			gEnv.__FISH_RPC_HOOKED = true
-			local orig
-			orig = hookfunction(rpc.SetRichPresence, function(payload)
-				local large = type(payload) == "table" and payload.largeImage
-				local hover = type(large) == "table" and large.hoverText
-				if type(hover) == "string" and hover ~= "" then
-					gEnv.__FISH_LAST_RPC_BIOME = hover
-					gEnv.__FISH_LAST_RPC_SEQ = (tonumber(gEnv.__FISH_LAST_RPC_SEQ) or 0) + 1
-				end
-				return orig(payload)
+-- Branch A (Independent): Biome RPC Hook + Discord Webhook Watcher
+task.spawn(function()
+	local okHook, hookErr = pcall(function()
+		local rpcPayload = [[
+			local okMod, mod = pcall(function()
+				local m = game:GetService("ReplicatedStorage"):FindFirstChild("Modules")
+				return m and m:FindFirstChild("BloxstrapRPC")
 			end)
-		end
-	]]
-
-	if type(run_on_actor) == "function" then
+			if not okMod or not mod or not mod:IsA("ModuleScript") then return end
+			local okReq, rpc = pcall(require, mod)
+			if not okReq or type(rpc) ~= "table" or type(rpc.SetRichPresence) ~= "function" then return end
+			local gEnv = (type(getgenv) == "function" and getgenv()) or _G
+			if type(hookfunction) == "function" and not gEnv.__FISH_RPC_HOOKED then
+				gEnv.__FISH_RPC_HOOKED = true
+				local orig
+				orig = hookfunction(rpc.SetRichPresence, function(payload)
+					local large = type(payload) == "table" and payload.largeImage
+					local hover = type(large) == "table" and large.hoverText
+					if type(hover) == "string" and hover ~= "" then
+						gEnv.__FISH_LAST_RPC_BIOME = hover
+						gEnv.__FISH_LAST_RPC_SEQ = (tonumber(gEnv.__FISH_LAST_RPC_SEQ) or 0) + 1
+					end
+					return orig(payload)
+				end)
+			end
+		]]
 		for _, act in ipairs(getActorsList()) do
-			pcall(run_on_actor, act, rpcPayload)
+			runActorSafe(act, rpcPayload)
 		end
+	end)
+	if not okHook then
+		warn("[biome hook]", hookErr)
 	end
 
-	local lastBiomeState: string? = nil
+	local gEnv = getEnv()
+	local lastBiomeState = nil
 	local lastSendAt = 0
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 
 	local function buildMention(biomeName: string, roleId: string): (string, table)
-		local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
-		local mode = normalizePingMode(pingMap[biomeName] or pingMap[biomeName:gsub(" ", "_")])
+		local pMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
+		local mode = normalizePingMode(pMap[biomeName] or pMap[biomeName:gsub(" ", "_")])
 		if mode == "Everyone" then
 			return "@everyone", { parse = { "everyone" } }
 		end
@@ -963,49 +868,38 @@ do
 	local function dispatchWebhook(kind: string, prevBiome: string, currBiome: string, isTest: boolean?)
 		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		if url == "" then
-			if isTest then
-				notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3)
-			end
+			if isTest then notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3) end
 			return
 		end
 		local debounceSec = math.clamp(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3, 0.5, 60)
 		local now = os.clock()
-		if not isTest and (now - lastSendAt < debounceSec) then
-			return
-		end
+		if not isTest and (now - lastSendAt < debounceSec) then return end
 		lastSendAt = now
 
 		local roleId = tostring(player:GetAttribute(attrWebhookRoleId) or ""):gsub("%D", "")
-		local content = ""
-		local allowedMentions = { parse = {} }
-		local title = ""
-		local color = 0x5865F2
+		local content, allowedMentions = "", { parse = {} }
+		local title, color = "", 0x5865F2
 
 		if kind == "spawn" then
 			content, allowedMentions = buildMention(currBiome, roleId)
-			title = string.format("Biome Spawned: %s", currBiome)
+			title = "Biome Spawned: " .. currBiome
 			color = 0x57F287
 		elseif kind == "ended" then
-			title = string.format("Biome Ended: %s", prevBiome)
+			title = "Biome Ended: " .. prevBiome
 			color = 0xED4245
 		else
 			title = string.format("Biome Webhook Test (%s)", currBiome)
-			color = 0x5865F2
 		end
 
 		local body = HttpService:JSONEncode({
 			content = content,
-			embeds = {
-				{
-					title = title,
-					description = string.format("**%s** -> **%s**", prevBiome, currBiome),
-					color = color,
-					fields = {
-						{ name = "JobId", value = tostring(game.JobId), inline = true },
-					},
-					timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-				},
-			},
+			embeds = {{
+				title = title,
+				description = string.format("**%s** -> **%s**", prevBiome, currBiome),
+				color = color,
+				fields = {{ name = "JobId", value = tostring(game.JobId), inline = true }},
+				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+			}},
 			allowed_mentions = allowedMentions,
 		})
 
@@ -1019,9 +913,8 @@ do
 		end)
 	end
 
-	task.spawn(function()
-		local gEnv = type(getgenv) == "function" and getgenv() or _G
-		while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+		local okLoop, loopErr = pcall(function()
 			local testReq = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 			if testReq ~= lastTestSeen then
 				lastTestSeen = testReq
@@ -1029,8 +922,7 @@ do
 				dispatchWebhook("test", "NORMAL", sample, true)
 			end
 
-			local rawBiome = gEnv.__FISH_LAST_RPC_BIOME
-			local curr = normalizeBiomeName(rawBiome)
+			local curr = normalizeBiomeName(gEnv.__FISH_LAST_RPC_BIOME)
 			if curr and KNOWN_BIOMES[curr] then
 				if lastBiomeState == nil then
 					lastBiomeState = curr
@@ -1044,19 +936,21 @@ do
 					end
 				end
 			end
-			task.wait(0.75)
+		end)
+		if not okLoop then
+			warn("[biome watcher]", loopErr)
 		end
-	end)
-end
+		task.wait(0.75)
+	end
+end)
 
+-- Branch B (Independent): Host VIM Bridge
 local hostVimInput = createVimReelInput()
 local lastPulseSeen = 0
 local bridgeStop = false
 
 local playerRemovingConn = Players.PlayerRemoving:Connect(function(plr)
-	if plr == player then
-		bridgeStop = true
-	end
+	if plr == player then bridgeStop = true end
 end)
 
 task.spawn(function()
@@ -1071,9 +965,7 @@ task.spawn(function()
 				local hold = tonumber(player:GetAttribute(attrHold)) or 0.035
 				local cx = tonumber(player:GetAttribute(attrClickX)) or -1
 				local cy = tonumber(player:GetAttribute(attrClickY)) or -1
-				if hostVimInput(hold, cx, cy) then
-					sent += 1
-				end
+				if hostVimInput(hold, cx, cy) then sent += 1 end
 			end
 		else
 			lastPulseSeen = tonumber(player:GetAttribute(attrPulse)) or lastPulseSeen
@@ -1089,1362 +981,874 @@ task.spawn(function()
 	print("[host vim] exited | sent:", sent)
 end)
 
-run_on_actor(actor, [==[
-	if not game:IsLoaded() then
-		pcall(function()
-			game.Loaded:Wait()
-		end)
+-- Branch C (Independent): AutoFish Actor Worker
+task.spawn(function()
+	local aStart = os.clock()
+	local actor, err = findActor("ClientHandlers")
+	local lastLog = 0
+	while not actor and player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+		if os.clock() - lastLog >= 5 then
+			lastLog = os.clock()
+			print("[ready gate] waiting actor: ClientHandlers", err or "", "| +" .. fmtElapsed())
+		end
+		task.wait(0.4)
+		actor, err = findActor("ClientHandlers")
 	end
+	if not actor then return end
+	logLoadElapsed("actor:ClientHandlers", aStart)
 
-	local Players = game:GetService("Players")
-	local ReplicatedStorage = game:GetService("ReplicatedStorage")
-	local ReplicatedFirst = game:GetService("ReplicatedFirst")
-	local GuiService = game:GetService("GuiService")
-	local HttpService = game:GetService("HttpService")
+	runActorSafe(actor, [==[
+		if not game:IsLoaded() then
+			pcall(function() game.Loaded:Wait() end)
+		end
 
-	local player = Players.LocalPlayer
-	if not player then return end
+		local Players = game:GetService("Players")
+		local ReplicatedStorage = game:GetService("ReplicatedStorage")
+		local ReplicatedFirst = game:GetService("ReplicatedFirst")
+		local GuiService = game:GetService("GuiService")
+		local HttpService = game:GetService("HttpService")
 
-	local attrSession = "__FishBridgeSession"
-	local attrEnabled = "__FishBridgeEnabled"
-	local attrPulse = "__FishBridgePulse"
-	local attrHold = "__FishBridgeHold"
-	local attrActive = "__FishBridgeActive"
-	local attrClickX = "__FishBridgeClickX"
-	local attrClickY = "__FishBridgeClickY"
-	local attrSelling = "__FishBridgeSelling"
-	local attrAutoExec = "__FishAutoExecEnabled"
-	local attrAutoSell = "__FishAutoSellEnabled"
-	local attrBagMaxLimit = "__FishBagMaxLimit"
-	local attrQueueSync = "__FishQueueSync"
-	local attrScanReq = "__FishScanNearestReq"
-	local attrScanSeq = "__FishScanResultSeq"
-	local attrScanOk = "__FishScanResultOk"
-	local attrScanSpotId = "__FishScanResultSpotId"
-	local attrScanMsg = "__FishScanResultMsg"
-	local attrSavedSpots = "__FishSavedSpotsJson"
-	local attrSelectedSpot = "__FishSelectedSpot"
-	local attrForceSellReq = "__FishForceSellReq"
-	local attrBagStatus = "__FishBagStatusText"
-	local attrCatchStats = "__FishCatchStatsText"
-	local attrLastActivity = "__FishLastActivityText"
-	local sessionKey = "__OvernightAutoFish"
+		local player = Players.LocalPlayer
+		if not player then return end
 
-	local bridgeSession = player:GetAttribute(attrSession)
-	if type(bridgeSession) ~= "string" or bridgeSession == "" then
-		bridgeSession = HttpService:GenerateGUID(false)
-		player:SetAttribute(attrSession, bridgeSession)
-	end
+		local attrSession = "__FishBridgeSession"
+		local attrEnabled = "__FishBridgeEnabled"
+		local attrPulse = "__FishBridgePulse"
+		local attrHold = "__FishBridgeHold"
+		local attrActive = "__FishBridgeActive"
+		local attrClickX = "__FishBridgeClickX"
+		local attrClickY = "__FishBridgeClickY"
+		local attrSelling = "__FishBridgeSelling"
+		local attrAutoExec = "__FishAutoExecEnabled"
+		local attrAutoSell = "__FishAutoSellEnabled"
+		local attrBagMaxLimit = "__FishBagMaxLimit"
+		local attrQueueSync = "__FishQueueSync"
+		local attrScanReq = "__FishScanNearestReq"
+		local attrScanSeq = "__FishScanResultSeq"
+		local attrScanOk = "__FishScanResultOk"
+		local attrScanSpotId = "__FishScanResultSpotId"
+		local attrScanMsg = "__FishScanResultMsg"
+		local attrSavedSpots = "__FishSavedSpotsJson"
+		local attrSelectedSpot = "__FishSelectedSpot"
+		local attrForceSellReq = "__FishForceSellReq"
+		local attrBagStatus = "__FishBagStatusText"
+		local attrCatchStats = "__FishCatchStatsText"
+		local attrLastActivity = "__FishLastActivityText"
+		local sessionKey = "__OvernightAutoFish"
 
-	local session = HttpService:GenerateGUID(false)
-	player:SetAttribute(sessionKey, session)
-	task.wait(0.1)
+		local bridgeSession = player:GetAttribute(attrSession)
+		if type(bridgeSession) ~= "string" or bridgeSession == "" then
+			bridgeSession = HttpService:GenerateGUID(false)
+			player:SetAttribute(attrSession, bridgeSession)
+		end
 
-	local startOffset = tonumber(player:GetAttribute("__FishScriptStartEpoch")) or 0
-	local actorBootClock = os.clock()
-	local function elapsedFromRun(): string
-		return string.format("%.2fs", math.max(0, startOffset + (os.clock() - actorBootClock)))
-	end
-	local function logStage(label: string, stageClock: number?)
-		local dur = stageClock and string.format("%.2fs", math.max(0, os.clock() - stageClock)) or "n/a"
-		print(string.format("[load timing] %s ready at +%s (wait %s)", label, elapsedFromRun(), dur))
-	end
+		local session = HttpService:GenerateGUID(false)
+		player:SetAttribute(sessionKey, session)
+		task.wait(0.1)
 
-	local okVim, vim = pcall(function()
-		return game:GetService("VirtualInputManager")
-	end)
-	local hasActorVim = okVim and vim ~= nil
-	print("[actor vim]", hasActorVim)
+		local startOffset = tonumber(player:GetAttribute("__FishScriptStartEpoch")) or 0
+		local actorBootClock = os.clock()
+		local function elapsedFromRun(): string
+			return string.format("%.2fs", math.max(0, startOffset + (os.clock() - actorBootClock)))
+		end
+		local function logStage(label: string, stageClock: number?)
+			local dur = stageClock and string.format("%.2fs", math.max(0, os.clock() - stageClock)) or "n/a"
+			print(string.format("[load timing] %s ready at +%s (wait %s)", label, elapsedFromRun(), dur))
+		end
 
-	local config = {
-		arriveDistance = 5,
-		spotLeashDistance = 10,
-		spotResetDistance = 1500,
-		spotScanRadius = 20,
-		repathInterval = 0.18,
-		stuckTime = 1.0,
+		local okVim, vim = pcall(function() return game:GetService("VirtualInputManager") end)
+		local hasActorVim = okVim and vim ~= nil
+		print("[actor vim]", hasActorVim)
 
-		resultDismissDelay = 2.0,
-		betweenCasts = 0.4,
-		spotBlacklistTtl = 30,
-		maxConsecutiveFailures = 5,
+		local config = {
+			arriveDistance = 5, spotLeashDistance = 10, spotResetDistance = 1500, spotScanRadius = 20,
+			repathInterval = 0.18, stuckTime = 1.0, resultDismissDelay = 2.0, betweenCasts = 0.4,
+			spotBlacklistTtl = 30, maxConsecutiveFailures = 5, leftBias = 0.22, leftStopLead = 0.025,
+			minTapDelay = 0.11, maxTapDelay = 0.155, stopHoldMin = 0.12, stopHoldMax = 0.20,
+			holdSec = 0.035, reelClickEdgeMargin = 4, debugSnapshots = true,
+			autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false,
+			autoSellEnabled = player:GetAttribute(attrAutoSell) == true,
+			bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0)),
+			failSafeFullSell = true, sellCooldown = 4, sellArriveDistance = 6,
+			sellAllButtonNames = { "Sell All", "SellAllButton", "SellAll" },
+			confirmButtonNames = { "Sell", "Confirm", "Yes", "Accept", "Ok" },
+			closeButtonNames = { "Close", "Exit", "X" }, sellStepDelay = 0.16, maxSellRounds = 100,
+		}
 
-		leftBias = 0.22,
-		leftStopLead = 0.025,
-		minTapDelay = 0.11,
-		maxTapDelay = 0.155,
-		stopHoldMin = 0.12,
-		stopHoldMax = 0.20,
-		holdSec = 0.035,
-		reelClickEdgeMargin = 4,
-		debugSnapshots = true,
-
-		autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false,
-		autoSellEnabled = player:GetAttribute(attrAutoSell) == true,
-		bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0)),
-		failSafeFullSell = true,
-		sellCooldown = 4,
-		sellArriveDistance = 6,
-		sellAllButtonNames = { "Sell All", "SellAllButton", "SellAll" },
-		confirmButtonNames = { "Sell", "Confirm", "Yes", "Accept", "Ok" },
-		closeButtonNames = { "Close", "Exit", "X" },
-		sellStepDelay = 0.16,
-		maxSellRounds = 100,
-	}
-
-	local function decodeStringList(raw: any): { string }
-		if type(raw) ~= "string" or raw == "" then return {} end
-		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
-		if not ok or type(decoded) ~= "table" then return {} end
-		local out, seen = {}, {}
-		for _, v in ipairs(decoded) do
-			local s = tostring(v or "")
-			if s ~= "" and not seen[s] then
-				seen[s] = true
-				table.insert(out, s)
+		local function decodeStringList(raw: any): { string }
+			if type(raw) ~= "string" or raw == "" then return {} end
+			local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+			if not ok or type(decoded) ~= "table" then return {} end
+			local out, seen = {}, {}
+			for _, v in ipairs(decoded) do
+				local s = tostring(v or "")
+				if s ~= "" and not seen[s] then seen[s] = true; table.insert(out, s) end
 			end
+			return out
 		end
-		return out
-	end
 
-	local function syncConfigFromBridge()
-		config.autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false
-		config.autoSellEnabled = player:GetAttribute(attrAutoSell) == true
-		config.bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0))
-	end
-
-	local queueSeq = 0
-	local function syncQueueOnTeleport()
-		player:SetAttribute(attrAutoExec, config.autoExecuteEnabled == true)
-		queueSeq += 1
-		player:SetAttribute(attrQueueSync, queueSeq)
-	end
-	syncQueueOnTeleport()
-
-	local isSelling = false
-	local lastSellAttempt = 0
-	local connections = {}
-	local cleanups = {}
-
-	local function isEnabled()
-		return player:GetAttribute(attrEnabled) ~= false
-	end
-
-	local function running()
-		return isEnabled()
-			and player:GetAttribute(sessionKey) == session
-			and player:GetAttribute(attrSession) == bridgeSession
-	end
-
-	local function setMiniActive(state: boolean)
-		player:SetAttribute(attrActive, state == true and not isSelling)
-	end
-
-	local function setSellingState(state: boolean)
-		isSelling = state == true
-		player:SetAttribute(attrSelling, isSelling)
-		if isSelling then
-			setMiniActive(false)
-			player:SetAttribute(attrLastActivity, "Selling")
+		local function syncConfigFromBridge()
+			config.autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false
+			config.autoSellEnabled = player:GetAttribute(attrAutoSell) == true
+			config.bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0))
 		end
-	end
 
-	local function track(conn)
-		table.insert(connections, conn)
-		return conn
-	end
-
-	local function onCleanup(fn)
-		table.insert(cleanups, fn)
-	end
-
-	local function cleanupAll()
-		setSellingState(false)
-		player:SetAttribute(attrEnabled, false)
-		for _, conn in ipairs(connections) do
-			pcall(function() conn:Disconnect() end)
+		local queueSeq = 0
+		local function syncQueueOnTeleport()
+			player:SetAttribute(attrAutoExec, config.autoExecuteEnabled == true)
+			queueSeq += 1
+			player:SetAttribute(attrQueueSync, queueSeq)
 		end
-		table.clear(connections)
-		for _, fn in ipairs(cleanups) do
-			pcall(fn)
-		end
-		table.clear(cleanups)
-	end
-
-	track(player:GetAttributeChangedSignal(attrAutoSell):Connect(syncConfigFromBridge))
-	track(player:GetAttributeChangedSignal(attrBagMaxLimit):Connect(syncConfigFromBridge))
-	track(player:GetAttributeChangedSignal(attrAutoExec):Connect(function()
-		syncConfigFromBridge()
 		syncQueueOnTeleport()
-	end))
 
-	local forceSellPending = false
-	local lastForceSellSeen = tonumber(player:GetAttribute(attrForceSellReq)) or 0
-	track(player:GetAttributeChangedSignal(attrForceSellReq):Connect(function()
-		local req = tonumber(player:GetAttribute(attrForceSellReq)) or 0
-		if req ~= lastForceSellSeen then
-			lastForceSellSeen = req
-			forceSellPending = true
+		local isSelling, lastSellAttempt = false, 0
+		local connections, cleanups = {}, {}
+
+		local function isEnabled() return player:GetAttribute(attrEnabled) ~= false end
+		local function running()
+			return isEnabled() and player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession
 		end
-	end))
+		local function setMiniActive(state: boolean) player:SetAttribute(attrActive, state == true and not isSelling) end
+		local function setSellingState(state: boolean)
+			isSelling = state == true
+			player:SetAttribute(attrSelling, isSelling)
+			if isSelling then setMiniActive(false); player:SetAttribute(attrLastActivity, "Selling") end
+		end
+		local function track(conn) table.insert(connections, conn); return conn end
+		local function onCleanup(fn) table.insert(cleanups, fn) end
+		local function cleanupAll()
+			setSellingState(false); player:SetAttribute(attrEnabled, false)
+			for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
+			table.clear(connections)
+			for _, fn in ipairs(cleanups) do pcall(fn) end
+			table.clear(cleanups)
+		end
 
-	local function waitChildNoTimeout(parent: Instance?, childName: string)
-		if not parent then return nil end
-		local t0 = os.clock()
-		local inst = parent:FindFirstChild(childName)
-		if not inst then
-			local lastLog = 0
-			local done = false
-			task.spawn(function()
-				while not done and running() do
-					if os.clock() - lastLog >= 6 then
-						lastLog = os.clock()
-						print("[ready gate] waiting:", parent:GetFullName() .. "." .. childName, "| +" .. elapsedFromRun())
+		track(player:GetAttributeChangedSignal(attrAutoSell):Connect(syncConfigFromBridge))
+		track(player:GetAttributeChangedSignal(attrBagMaxLimit):Connect(syncConfigFromBridge))
+		track(player:GetAttributeChangedSignal(attrAutoExec):Connect(function() syncConfigFromBridge(); syncQueueOnTeleport() end))
+
+		local forceSellPending = false
+		local lastForceSellSeen = tonumber(player:GetAttribute(attrForceSellReq)) or 0
+		track(player:GetAttributeChangedSignal(attrForceSellReq):Connect(function()
+			local req = tonumber(player:GetAttribute(attrForceSellReq)) or 0
+			if req ~= lastForceSellSeen then lastForceSellSeen = req; forceSellPending = true end
+		end))
+
+		local function waitChildNoTimeout(parent: Instance?, childName: string)
+			if not parent then return nil end
+			local t0 = os.clock()
+			local inst = parent:FindFirstChild(childName)
+			if not inst then
+				local lastLog, done = 0, false
+				task.spawn(function()
+					while not done and running() do
+						if os.clock() - lastLog >= 6 then
+							lastLog = os.clock()
+							print("[ready gate] waiting:", parent:GetFullName() .. "." .. childName, "| +" .. elapsedFromRun())
+						end
+						task.wait(2)
 					end
-					task.wait(2)
+				end)
+				inst = parent:WaitForChild(childName)
+				done = true
+			end
+			if inst then logStage(childName, t0) end
+			return inst
+		end
+
+		local function safeRequire(moduleScript: Instance?)
+			if not moduleScript then return nil end
+			local ok, res = pcall(require, moduleScript)
+			if not ok then warn("[auto fish] require failed:", moduleScript:GetFullName(), res); return nil end
+			return res
+		end
+
+		local SimplePath
+		do
+			local p0 = os.clock()
+			local okSrc, src = pcall(function() return game:HttpGet("https://raw.githubusercontent.com/ahmicy/simplepath/main/src/SimplePath.lua") end)
+			if okSrc and type(src) == "string" then
+				local loader = loadstring(src)
+				if type(loader) == "function" then
+					local okMod, mod = pcall(loader)
+					if okMod and type(mod) == "table" and type(mod.new) == "function" then SimplePath = mod end
 				end
+			end
+			if SimplePath then logStage("SimplePath", p0) end
+		end
+		if not SimplePath then warn("[auto fish] failed to load SimplePath"); return end
+
+		local modulesFolder = waitChildNoTimeout(ReplicatedStorage, "Modules")
+		local uiFolder = waitChildNoTimeout(modulesFolder, "UI")
+		local packetsFolder = waitChildNoTimeout(ReplicatedStorage, "Packets")
+		local Fishing = safeRequire(waitChildNoTimeout(packetsFolder, "Fishing"))
+		local GlobalPacket = safeRequire(waitChildNoTimeout(packetsFolder, "Global"))
+		local clientHandlers = waitChildNoTimeout(ReplicatedFirst, "ClientHandlers")
+		local fishingClient = waitChildNoTimeout(clientHandlers, "FishingClient")
+		local FishUI = safeRequire(waitChildNoTimeout(fishingClient, "FishUI"))
+		local FishingShopUI = safeRequire(waitChildNoTimeout(uiFolder, "FishingShopUI"))
+		local FishingInventoryUI = safeRequire(waitChildNoTimeout(uiFolder, "FishingInventoryUI"))
+
+		local mapFolder = waitChildNoTimeout(workspace, "Map")
+		local mapMiscs = waitChildNoTimeout(mapFolder, "Miscs")
+		local fishingPoints = waitChildNoTimeout(mapMiscs, "FishingPoints")
+		local fishShop = waitChildNoTimeout(mapMiscs, "FishShop")
+		local shopNpc = waitChildNoTimeout(fishShop, "NPC")
+		local shopPrompt = waitChildNoTimeout(shopNpc, "ProximityPrompt")
+
+		if not (Fishing and FishUI and fishingPoints) then warn("[auto fish] missing required modules/folders"); return end
+
+		local resetCooldownUntil = 0
+		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.listen) == "function" then
+			pcall(function()
+				GlobalPacket.ResetCharacter.listen(function(nextServerTime)
+					local ts = tonumber(nextServerTime)
+					if ts then resetCooldownUntil = ts end
+				end)
 			end)
-			inst = parent:WaitForChild(childName)
-			done = true
 		end
-		if inst then
-			logStage(childName, t0)
-		end
-		return inst
-	end
 
-	local function safeRequire(moduleScript: Instance?)
-		if not moduleScript then return nil end
-		local ok, res = pcall(require, moduleScript)
-		if not ok then
-			warn("[auto fish] require failed:", moduleScript:GetFullName(), res)
-			return nil
+		local didLogInitialChar = false
+		local function getCharacter()
+			local cStart = os.clock()
+			local character = player.Character
+			if not character or not character.Parent then character = player.CharacterAdded:Wait() end
+			local humanoid = character:WaitForChild("Humanoid") :: Humanoid
+			local root = character:WaitForChild("HumanoidRootPart") :: BasePart
+			while running() and (not character.Parent or not root.Parent or humanoid.Health <= 0) do
+				task.wait(0.1)
+				character = player.Character or player.CharacterAdded:Wait()
+				humanoid = character:WaitForChild("Humanoid") :: Humanoid
+				root = character:WaitForChild("HumanoidRootPart") :: BasePart
+			end
+			character.PrimaryPart = root
+			if not didLogInitialChar then didLogInitialChar = true; logStage("Character+HRP", cStart) end
+			return character, humanoid, root
 		end
-		return res
-	end
 
-	local SimplePath
-	do
-		local p0 = os.clock()
-		local okSrc, src = pcall(function()
-			return game:HttpGet("https://raw.githubusercontent.com/ahmicy/simplepath/main/src/SimplePath.lua")
-		end)
-		if okSrc and type(src) == "string" then
-			local loader = loadstring(src)
-			if type(loader) == "function" then
-				local okMod, mod = pcall(loader)
-				if okMod and type(mod) == "table" and type(mod.new) == "function" then
-					SimplePath = mod
+		local function waitForFishingSystemsReadyNoTimeout()
+			local sStart, lastLog = os.clock(), 0
+			while running() do
+				local hasInvStore = FishingInventoryUI and type(FishingInventoryUI.Store) == "table"
+				local hasShopStore = (not FishingShopUI) or (type(FishingShopUI.Store) == "table")
+				local hasSpot = false
+				for _, spot in ipairs(fishingPoints:GetChildren()) do
+					if spot:IsA("Model") then hasSpot = true; break end
+				end
+				if hasInvStore and hasShopStore and hasSpot then logStage("FishingSystems(Stores+Spots)", sStart); return true end
+				if os.clock() - lastLog >= 5 then
+					lastLog = os.clock()
+					print("[ready gate] invStore:", hasInvStore, "| shopStore:", hasShopStore, "| spots:", hasSpot, "| +" .. elapsedFromRun())
+				end
+				task.wait(0.35)
+			end
+			return false
+		end
+
+		local function getBagStats()
+			local count, capacity = 0, 0
+			if FishingInventoryUI and FishingInventoryUI.Store then
+				count = tonumber(FishingInventoryUI.Store.Fishes) or 0
+				capacity = tonumber(FishingInventoryUI.Store.MaxCapacity) or 0
+				if count == 0 then
+					local grid = FishingInventoryUI.Store.ItemGrid
+					if typeof(grid) == "Instance" then count = #grid:GetChildren() end
 				end
 			end
+			player:SetAttribute(attrBagStatus, tostring(count) .. "/" .. tostring(capacity))
+			return count, capacity
 		end
-		if SimplePath then
-			logStage("SimplePath", p0)
+
+		local function getEffectiveLimit(gameCapacity: number)
+			syncConfigFromBridge()
+			local customCap = tonumber(config.bagMaxLimit) or 0
+			if customCap > 0 and gameCapacity > 0 then return math.min(customCap, gameCapacity)
+			elseif customCap > 0 then return customCap end
+			return gameCapacity
 		end
-	end
-	if not SimplePath then
-		warn("[auto fish] failed to load SimplePath")
-		return
-	end
 
-	local modulesFolder = waitChildNoTimeout(ReplicatedStorage, "Modules")
-	local uiFolder = waitChildNoTimeout(modulesFolder, "UI")
-	local packetsFolder = waitChildNoTimeout(ReplicatedStorage, "Packets")
-	local Fishing = safeRequire(waitChildNoTimeout(packetsFolder, "Fishing"))
-	local GlobalPacket = safeRequire(waitChildNoTimeout(packetsFolder, "Global"))
-	local clientHandlers = waitChildNoTimeout(ReplicatedFirst, "ClientHandlers")
-	local fishingClient = waitChildNoTimeout(clientHandlers, "FishingClient")
-	local FishUI = safeRequire(waitChildNoTimeout(fishingClient, "FishUI"))
-	local FishingShopUI = safeRequire(waitChildNoTimeout(uiFolder, "FishingShopUI"))
-	local FishingInventoryUI = safeRequire(waitChildNoTimeout(uiFolder, "FishingInventoryUI"))
+		local function findShopPromptAndPos()
+			local prompt: ProximityPrompt? = (shopPrompt and shopPrompt:IsA("ProximityPrompt")) and shopPrompt or nil
+			local targetPos: Vector3? = nil
+			local arriveRadius = config.sellArriveDistance
 
-	local mapFolder = waitChildNoTimeout(workspace, "Map")
-	local mapMiscs = waitChildNoTimeout(mapFolder, "Miscs")
-	local fishingPoints = waitChildNoTimeout(mapMiscs, "FishingPoints")
-	local fishShop = waitChildNoTimeout(mapMiscs, "FishShop")
-	local shopNpc = waitChildNoTimeout(fishShop, "NPC")
-	local shopPrompt = waitChildNoTimeout(shopNpc, "ProximityPrompt")
-
-	if not (Fishing and FishUI and fishingPoints) then
-		warn("[auto fish] missing required modules/folders")
-		return
-	end
-
-	local resetCooldownUntil = 0
-	if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.listen) == "function" then
-		pcall(function()
-			GlobalPacket.ResetCharacter.listen(function(nextServerTime)
-				local ts = tonumber(nextServerTime)
-				if ts then
-					resetCooldownUntil = ts
-				end
-			end)
-		end)
-	end
-
-	local didLogInitialChar = false
-	local function getCharacter()
-		local cStart = os.clock()
-		local character = player.Character
-		if not character or not character.Parent then
-			character = player.CharacterAdded:Wait()
-		end
-		local humanoid = character:WaitForChild("Humanoid") :: Humanoid
-		local root = character:WaitForChild("HumanoidRootPart") :: BasePart
-		while running() and (not character.Parent or not root.Parent or humanoid.Health <= 0) do
-			task.wait(0.1)
-			character = player.Character or player.CharacterAdded:Wait()
-			humanoid = character:WaitForChild("Humanoid") :: Humanoid
-			root = character:WaitForChild("HumanoidRootPart") :: BasePart
-		end
-		character.PrimaryPart = root
-		if not didLogInitialChar then
-			didLogInitialChar = true
-			logStage("Character+HRP", cStart)
-		end
-		return character, humanoid, root
-	end
-
-	local function waitForFishingSystemsReadyNoTimeout()
-		local sStart = os.clock()
-		local lastLog = 0
-		while running() do
-			local hasInvStore = FishingInventoryUI and type(FishingInventoryUI.Store) == "table"
-			local hasShopStore = (not FishingShopUI) or (type(FishingShopUI.Store) == "table")
-			local hasSpot = false
-			for _, spot in ipairs(fishingPoints:GetChildren()) do
-				if spot:IsA("Model") then
-					hasSpot = true
-					break
+			if fishShop and not prompt then
+				for _, d in ipairs(fishShop:GetDescendants()) do
+					if d:IsA("ProximityPrompt") then prompt = d; break end
 				end
 			end
-			if hasInvStore and hasShopStore and hasSpot then
-				logStage("FishingSystems(Stores+Spots)", sStart)
-				return true
-			end
-			if os.clock() - lastLog >= 5 then
-				lastLog = os.clock()
-				print("[ready gate] invStore:", hasInvStore, "| shopStore:", hasShopStore, "| spots:", hasSpot, "| +" .. elapsedFromRun())
-			end
-			task.wait(0.35)
-		end
-		return false
-	end
-
-	local function getBagStats()
-		local count, capacity = 0, 0
-		if FishingInventoryUI and FishingInventoryUI.Store then
-			count = tonumber(FishingInventoryUI.Store.Fishes) or 0
-			capacity = tonumber(FishingInventoryUI.Store.MaxCapacity) or 0
-			if count == 0 then
-				local grid = FishingInventoryUI.Store.ItemGrid
-				if typeof(grid) == "Instance" then
-					count = #grid:GetChildren()
+			if prompt and prompt.Parent then
+				local parent = prompt.Parent
+				if parent:IsA("BasePart") then targetPos = parent.Position
+				elseif parent:IsA("Attachment") then targetPos = parent.WorldPosition
+				elseif parent:IsA("Model") then
+					local ok, piv = pcall(function() return parent:GetPivot() end)
+					if ok and piv then targetPos = piv.Position end
 				end
+				arriveRadius = math.clamp((tonumber(prompt.MaxActivationDistance) or 10) - 2, 3, 9)
 			end
-		end
-		player:SetAttribute(attrBagStatus, tostring(count) .. "/" .. tostring(capacity))
-		return count, capacity
-	end
-
-	local function getEffectiveLimit(gameCapacity: number)
-		syncConfigFromBridge()
-		local customCap = tonumber(config.bagMaxLimit) or 0
-		if customCap > 0 and gameCapacity > 0 then
-			return math.min(customCap, gameCapacity)
-		elseif customCap > 0 then
-			return customCap
-		end
-		return gameCapacity
-	end
-
-	local function findShopPromptAndPos()
-		local prompt: ProximityPrompt? = (shopPrompt and shopPrompt:IsA("ProximityPrompt")) and shopPrompt or nil
-		local targetPos: Vector3? = nil
-		local arriveRadius = config.sellArriveDistance
-
-		if fishShop and not prompt then
-			for _, d in ipairs(fishShop:GetDescendants()) do
-				if d:IsA("ProximityPrompt") then
-					prompt = d
-					break
-				end
+			if not targetPos and shopNpc then
+				if shopNpc:IsA("Model") then
+					local ok, piv = pcall(function() return shopNpc:GetPivot() end)
+					if ok and piv then targetPos = piv.Position end
+				elseif shopNpc:IsA("BasePart") then targetPos = shopNpc.Position end
 			end
-		end
-
-		if prompt and prompt.Parent then
-			local parent = prompt.Parent
-			if parent:IsA("BasePart") then
-				targetPos = parent.Position
-			elseif parent:IsA("Attachment") then
-				targetPos = parent.WorldPosition
-			elseif parent:IsA("Model") then
-				local ok, piv = pcall(function() return parent:GetPivot() end)
-				if ok and piv then targetPos = piv.Position end
-			end
-			local maxDist = tonumber(prompt.MaxActivationDistance) or 10
-			arriveRadius = math.clamp(maxDist - 2, 3, 9)
-		end
-
-		if not targetPos and shopNpc then
-			if shopNpc:IsA("Model") then
-				local ok, piv = pcall(function() return shopNpc:GetPivot() end)
-				if ok and piv then targetPos = piv.Position end
-			elseif shopNpc:IsA("BasePart") then
-				targetPos = shopNpc.Position
-			end
-		end
-
-		if not targetPos and fishShop then
-			if fishShop:IsA("Model") then
+			if not targetPos and fishShop and fishShop:IsA("Model") then
 				local ok, piv = pcall(function() return fishShop:GetPivot() end)
 				if ok and piv then targetPos = piv.Position end
 			end
+			return prompt, targetPos, arriveRadius
 		end
 
-		return prompt, targetPos, arriveRadius
-	end
-
-	local function createPathController()
-		local path, pathCharacter
-		local pathConns = {}
-
-		local function clearPathConns()
-			for _, conn in ipairs(pathConns) do pcall(function() conn:Disconnect() end) end
-			table.clear(pathConns)
-		end
-
-		local function destroyPath()
-			clearPathConns()
-			if path then pcall(function() path:Destroy() end); path = nil end
-			pathCharacter = nil
-		end
-
-		local function stopPath(currentPath)
-			local target = currentPath or path
-			if target and target.Status == SimplePath.StatusType.Active then
-				pcall(function() target:Stop() end)
+		local function createPathController()
+			local path, pathCharacter, pathConns = nil, nil, {}
+			local function clearPathConns() for _, c in ipairs(pathConns) do pcall(function() c:Disconnect() end) end; table.clear(pathConns) end
+			local function destroyPath() clearPathConns(); if path then pcall(function() path:Destroy() end); path = nil end; pathCharacter = nil end
+			local function stopPath(currentPath)
+				local target = currentPath or path
+				if target and target.Status == SimplePath.StatusType.Active then pcall(function() target:Stop() end) end
 			end
-		end
-
-		local function getPath()
-			local character, humanoid, root = getCharacter()
-			if pathCharacter ~= character then
-				destroyPath()
-				pathCharacter = character
-				path = SimplePath.new(
-					character,
-					{ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4 },
-					{ TIME_VARIANCE = 0.07, COMPARISON_CHECKS = 2, JUMP_WHEN_STUCK = true }
-				)
-				table.insert(pathConns, path.Error:Connect(function(errorType)
-					if errorType == SimplePath.ErrorType.AgentStuck then
-						humanoid.Jump = true
-						humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+			local function getPath()
+				local character, humanoid, root = getCharacter()
+				if pathCharacter ~= character then
+					destroyPath(); pathCharacter = character
+					path = SimplePath.new(character, { AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4 }, { TIME_VARIANCE = 0.07, COMPARISON_CHECKS = 2, JUMP_WHEN_STUCK = true })
+					table.insert(pathConns, path.Error:Connect(function(errorType)
+						if errorType == SimplePath.ErrorType.AgentStuck then humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end
+					end))
+					table.insert(pathConns, path.Blocked:Connect(function() humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end))
+				end
+				return path, character, humanoid, root
+			end
+			local function walkTo(goal: Vector3, distance: number, invalid: (() -> boolean)?)
+				local currentPath, character, humanoid, root = getPath()
+				local lastTick, lastPosition, stuckFor = os.clock(), root.Position, 0
+				while running() do
+					if player.Character ~= character or not root.Parent then stopPath(currentPath); return false, "respawn" end
+					if invalid and invalid() then stopPath(currentPath); return false, "invalid" end
+					if (root.Position - goal).Magnitude <= distance then stopPath(currentPath); return true, "arrived" end
+					local ok = pcall(function() currentPath:Run(goal) end)
+					task.wait(ok and config.repathInterval or 0.35)
+					local now = os.clock(); local dt = now - lastTick; lastTick = now
+					if not ok then humanoid.Jump = true end
+					if (root.Position - lastPosition).Magnitude < 0.12 then stuckFor += dt else stuckFor = 0 end
+					if stuckFor >= config.stuckTime then
+						humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping); task.wait(0.15)
+						pcall(function() currentPath:Run(goal) end); stuckFor = 0
 					end
-				end))
-				table.insert(pathConns, path.Blocked:Connect(function()
-					humanoid.Jump = true
-					humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-				end))
+					lastPosition = root.Position
+				end
+				stopPath(currentPath); return false, "stopped"
 			end
-			return path, character, humanoid, root
+			return { walkTo = walkTo, stop = stopPath, destroy = destroyPath }
 		end
 
-		local function walkTo(goal: Vector3, distance: number, invalid: (() -> boolean)?)
-			local currentPath, character, humanoid, root = getPath()
-			local lastTick = os.clock()
-			local lastPosition = root.Position
-			local stuckFor = 0
-
-			while running() do
-				if player.Character ~= character or not root.Parent then
-					stopPath(currentPath); return false, "respawn"
-				end
-				if invalid and invalid() then
-					stopPath(currentPath); return false, "invalid"
-				end
-				if (root.Position - goal).Magnitude <= distance then
-					stopPath(currentPath); return true, "arrived"
-				end
-
-				local ok = pcall(function() currentPath:Run(goal) end)
-				task.wait(ok and config.repathInterval or 0.35)
-
-				local now = os.clock()
-				local dt = now - lastTick
-				lastTick = now
-
-				if not ok then humanoid.Jump = true end
-				if (root.Position - lastPosition).Magnitude < 0.12 then
-					stuckFor += dt
-				else
-					stuckFor = 0
-				end
-
-				if stuckFor >= config.stuckTime then
-					humanoid.Jump = true
-					humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
-					task.wait(0.15)
-					pcall(function() currentPath:Run(goal) end)
-					stuckFor = 0
-				end
-				lastPosition = root.Position
-			end
-
-			stopPath(currentPath)
-			return false, "stopped"
-		end
-
-		return { walkTo = walkTo, stop = stopPath, destroy = destroyPath }
-	end
-
-	local FishAdapter = {}
-	function FishAdapter.read(ui)
-		if not ui then return {} end
-		local ok, snap = pcall(function()
-			return {
-				visible = ui.visible == true,
-				isFishing = ui.isFishing == true,
-				isMinigameMode = ui.isMinigameMode == true,
-				isMinigameStarted = ui.isMinigameStarted == true,
-				isResultMode = ui.isResultMode == true,
-				rewardType = ui.rewardType,
-				rewardName = ui.rewardName,
-				successPosition = tonumber(ui.successPosition) or 0.5,
-				successWidth = tonumber(ui.successWidth) or 0.1,
-				fishProgress = tonumber(ui.fishProgress) or 0,
-			}
-		end)
-		return ok and snap or {}
-	end
-
-	local pulseCounter = 0
-	local function triggerHostClickAt(x: number, y: number, holdSec: number?)
-		player:SetAttribute(attrHold, holdSec or 0.04)
-		player:SetAttribute(attrClickX, math.floor(x))
-		player:SetAttribute(attrClickY, math.floor(y))
-		pulseCounter += 1
-		player:SetAttribute(attrPulse, pulseCounter)
-	end
-
-	local function getReelEdgeCoords()
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local margin = math.max(2, tonumber(config.reelClickEdgeMargin) or 4)
-		return math.max(0, math.floor(vp.X - margin)), math.max(0, math.floor(vp.Y - margin))
-	end
-
-	local function normalizeUiText(str: string?): string
-		if type(str) ~= "string" then return "" end
-		return str:gsub("[%[%]]", ""):gsub("%s+", " "):lower():match("^%s*(.-)%s*$") or ""
-	end
-
-	local function getButtonLabelText(btn: Instance): string
-		local parts = {}
-		if btn:IsA("TextButton") or btn:IsA("TextLabel") then
-			local t = normalizeUiText(btn.Text)
-			if t ~= "" then table.insert(parts, t) end
-		end
-		for _, desc in ipairs(btn:GetDescendants()) do
-			if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-				local t = normalizeUiText(desc.Text)
-				if t ~= "" then table.insert(parts, t) end
-			end
-		end
-		return table.concat(parts, " ")
-	end
-
-	local function pressConfirmKey()
-		if not hasActorVim then return false end
-		local hold = 0.05
-		local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
-		task.wait(hold)
-		local ok2 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
-		if ok1 and ok2 then return true end
-		local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end)
-		task.wait(hold)
-		local ok4 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.ButtonA, false, game) end)
-		return ok3 and ok4
-	end
-
-	local function focusAndPress(btn: GuiObject?, _useBridgeClick: boolean?, _navOnlyFirst: boolean?): boolean
-		if not btn or not btn.Parent then return false end
-
-		local okSelect = pcall(function()
-			GuiService.SelectedObject = btn
-		end)
-		task.wait(config.sellStepDelay)
-
-		local navPressed = okSelect and pressConfirmKey() or false
-		task.wait(0.14)
-		return navPressed
-	end
-
-	local function waitUntilNoTimeout(callback, rate)
-		repeat
-			if callback() then return true end
-			task.wait(rate or 0.05)
-		until not running()
-		return callback()
-	end
-
-	local function dismissResultIfStuck()
-		if not FishAdapter.read(FishUI).isResultMode then
-			return true
-		end
-		task.wait(config.resultDismissDelay)
-		if type(FishUI) == "table" then
-			pcall(function()
-				FishUI.isResultMode = false
+		local FishAdapter = {}
+		function FishAdapter.read(ui)
+			if not ui then return {} end
+			local ok, snap = pcall(function()
+				return {
+					visible = ui.visible == true, isFishing = ui.isFishing == true,
+					isMinigameMode = ui.isMinigameMode == true, isMinigameStarted = ui.isMinigameStarted == true,
+					isResultMode = ui.isResultMode == true, rewardType = ui.rewardType, rewardName = ui.rewardName,
+					successPosition = tonumber(ui.successPosition) or 0.5, successWidth = tonumber(ui.successWidth) or 0.1,
+					fishProgress = tonumber(ui.fishProgress) or 0,
+				}
 			end)
+			return ok and snap or {}
 		end
-		return not FishAdapter.read(FishUI).isResultMode
-	end
 
-	local function createReelInput()
-		return function(snap)
-			if not running() or isSelling or player:GetAttribute(attrActive) ~= true then return end
-			if not snap or not snap.isMinigameMode or not snap.isMinigameStarted or snap.isResultMode then return end
+		local pulseCounter = 0
+		local function triggerHostClickAt(x: number, y: number, holdSec: number?)
+			player:SetAttribute(attrHold, holdSec or 0.04)
+			player:SetAttribute(attrClickX, math.floor(x))
+			player:SetAttribute(attrClickY, math.floor(y))
+			pulseCounter += 1
+			player:SetAttribute(attrPulse, pulseCounter)
+		end
 
-			local x, y = getReelEdgeCoords()
-			if hasActorVim then
-				local okDown = pcall(function()
-					vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1)
-				end)
-				task.wait(config.holdSec)
-				local okUp = pcall(function()
-					vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1)
-				end)
-				if okDown and okUp then
-					return
+		local function getReelEdgeCoords()
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			local margin = math.max(2, tonumber(config.reelClickEdgeMargin) or 4)
+			return math.max(0, math.floor(vp.X - margin)), math.max(0, math.floor(vp.Y - margin))
+		end
+
+		local function normalizeUiText(str: string?): string
+			if type(str) ~= "string" then return "" end
+			return str:gsub("[%[%]]", ""):gsub("%s+", " "):lower():match("^%s*(.-)%s*$") or ""
+		end
+
+		local function getButtonLabelText(btn: Instance): string
+			local parts = {}
+			if btn:IsA("TextButton") or btn:IsA("TextLabel") then
+				local t = normalizeUiText(btn.Text); if t ~= "" then table.insert(parts, t) end
+			end
+			for _, desc in ipairs(btn:GetDescendants()) do
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+					local t = normalizeUiText(desc.Text); if t ~= "" then table.insert(parts, t) end
 				end
 			end
-
-			triggerHostClickAt(x, y, config.holdSec)
+			return table.concat(parts, " ")
 		end
-	end
 
-	local function createMinigameController()
-		local rng = Random.new()
+		local function pressConfirmKey()
+			if not hasActorVim then return false end
+			local hold = 0.05
+			local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
+			task.wait(hold)
+			local ok2 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
+			if ok1 and ok2 then return true end
+			local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end)
+			task.wait(hold)
+			local ok4 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.ButtonA, false, game) end)
+			return ok3 and ok4
+		end
 
-		local function waitForMinigameStart(ui)
-			local enteredMode = false
-			local dropCheckAt = os.clock() + 3
+		local function focusAndPress(btn: GuiObject?): boolean
+			if not btn or not btn.Parent then return false end
+			local okSelect = pcall(function() GuiService.SelectedObject = btn end)
+			task.wait(config.sellStepDelay)
+			local navPressed = okSelect and pressConfirmKey() or false
+			task.wait(0.14)
+			return navPressed
+		end
 
-			while running() do
-				local snap = FishAdapter.read(ui)
-				if snap.isResultMode then return "already_result" end
-				if snap.isMinigameMode then enteredMode = true; break end
-				if not snap.isFishing and os.clock() >= dropCheckAt then
-					return "cast_dropped"
+		local function waitUntilNoTimeout(callback, rate)
+			repeat if callback() then return true end; task.wait(rate or 0.05) until not running()
+			return callback()
+		end
+
+		local function dismissResultIfStuck()
+			if not FishAdapter.read(FishUI).isResultMode then return true end
+			task.wait(config.resultDismissDelay)
+			if type(FishUI) == "table" then pcall(function() FishUI.isResultMode = false end) end
+			return not FishAdapter.read(FishUI).isResultMode
+		end
+
+		local function createReelInput()
+			return function(snap)
+				if not running() or isSelling or player:GetAttribute(attrActive) ~= true then return end
+				if not snap or not snap.isMinigameMode or not snap.isMinigameStarted or snap.isResultMode then return end
+				local x, y = getReelEdgeCoords()
+				if hasActorVim then
+					local okDown = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1) end)
+					task.wait(config.holdSec)
+					local okUp = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1) end)
+					if okDown and okUp then return end
 				end
-				task.wait(0.05)
+				triggerHostClickAt(x, y, config.holdSec)
 			end
-			if not enteredMode then return "no_bite" end
-
-			while running() do
-				local snap = FishAdapter.read(ui)
-				if snap.isResultMode then return "already_result" end
-				if not snap.isMinigameMode then return "mode_exited" end
-				if snap.isMinigameStarted then return "started" end
-				task.wait(0.03)
-			end
-			return "mode_exited"
 		end
 
-		local function run(ui, onReelInput)
-			setMiniActive(false)
-			local waitStatus = waitForMinigameStart(ui)
-			if waitStatus == "already_result" then return "result" end
-			if waitStatus ~= "started" then return waitStatus end
-
-			local taps = 0
-			while running() and not isSelling do
-				local snap = FishAdapter.read(ui)
-				if snap.isResultMode or not snap.isMinigameMode then break end
-				if not snap.isMinigameStarted then
-					setMiniActive(false)
+		local function createMinigameController()
+			local rng = Random.new()
+			local function waitForMinigameStart(ui)
+				local enteredMode, dropCheckAt = false, os.clock() + 3
+				while running() do
+					local snap = FishAdapter.read(ui)
+					if snap.isResultMode then return "already_result" end
+					if snap.isMinigameMode then enteredMode = true; break end
+					if not snap.isFishing and os.clock() >= dropCheckAt then return "cast_dropped" end
+					task.wait(0.05)
+				end
+				if not enteredMode then return "no_bite" end
+				while running() do
+					local snap = FishAdapter.read(ui)
+					if snap.isResultMode then return "already_result" end
+					if not snap.isMinigameMode then return "mode_exited" end
+					if snap.isMinigameStarted then return "started" end
 					task.wait(0.03)
-					continue
 				end
-
-				local width = math.max(snap.successWidth, 0.05)
-				local leftTarget = math.clamp(snap.successPosition + (width * config.leftBias), 0, 1)
-				local stopThreshold = leftTarget + config.leftStopLead
-				local current = snap.fishProgress
-
-				if current >= stopThreshold then
-					setMiniActive(false)
-					task.wait(rng:NextNumber(config.stopHoldMin, config.stopHoldMax))
-					continue
+				return "mode_exited"
+			end
+			local function run(ui, onReelInput)
+				setMiniActive(false)
+				local waitStatus = waitForMinigameStart(ui)
+				if waitStatus == "already_result" then return "result" end
+				if waitStatus ~= "started" then return waitStatus end
+				local taps = 0
+				while running() and not isSelling do
+					local snap = FishAdapter.read(ui)
+					if snap.isResultMode or not snap.isMinigameMode then break end
+					if not snap.isMinigameStarted then setMiniActive(false); task.wait(0.03); continue end
+					local width = math.max(snap.successWidth, 0.05)
+					local leftTarget = math.clamp(snap.successPosition + (width * config.leftBias), 0, 1)
+					local stopThreshold = leftTarget + config.leftStopLead
+					local current = snap.fishProgress
+					if current >= stopThreshold then
+						setMiniActive(false); task.wait(rng:NextNumber(config.stopHoldMin, config.stopHoldMax)); continue
+					end
+					setMiniActive(true); pcall(onReelInput, snap); taps += 1
+					local gap = leftTarget - current
+					if gap > 0.14 then task.wait(config.minTapDelay)
+					elseif gap < 0.04 then task.wait(config.maxTapDelay)
+					else task.wait(rng:NextNumber(config.minTapDelay, config.maxTapDelay)) end
 				end
-
-				setMiniActive(true)
-				pcall(onReelInput, snap)
-				taps += 1
-
-				local gap = leftTarget - current
-				if gap > 0.14 then
-					task.wait(config.minTapDelay)
-				elseif gap < 0.04 then
-					task.wait(config.maxTapDelay)
-				else
-					task.wait(rng:NextNumber(config.minTapDelay, config.maxTapDelay))
-				end
+				setMiniActive(false)
+				if config.debugSnapshots then print("[minigame] taps:", taps) end
+				return "completed"
 			end
-
-			setMiniActive(false)
-			if config.debugSnapshots then print("[minigame] taps:", taps) end
-			return "completed"
+			return { read = FishAdapter.read, run = run }
 		end
 
-		return { read = FishAdapter.read, run = run }
-	end
+		local pathCtrl = createPathController()
+		local miniCtrl = createMinigameController()
+		local reelInput = createReelInput()
+		onCleanup(pathCtrl.destroy)
 
-	local pathCtrl = createPathController()
-	local miniCtrl = createMinigameController()
-	local reelInput = createReelInput()
-	onCleanup(pathCtrl.destroy)
-
-	local lastResetRequestClock = 0
-	local function requestGameReset()
-		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
-			local ok, err = pcall(function()
-				GlobalPacket.ResetCharacter.send()
-			end)
-			if not ok then
-				warn("[auto fish] ResetCharacter.send failed:", err)
+		local lastResetRequestClock = 0
+		local function requestGameReset()
+			if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
+				local ok, err = pcall(function() GlobalPacket.ResetCharacter.send() end)
+				if not ok then warn("[auto fish] ResetCharacter.send failed:", err) end
+				return ok
 			end
-			return ok
-		end
-		local char = player.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum then
-			hum.Health = 0
-			return true
-		end
-		return false
-	end
-
-	local function tryResetCharacterForDistance(goal: Vector3, reason: string?): boolean
-		if not running() or isSelling then return false end
-		local oldChar, humanoid, root = getCharacter()
-		if not root or not root.Parent or humanoid.Health <= 0 then return false end
-
-		local dist = (root.Position - goal).Magnitude
-		if dist <= config.spotResetDistance then return false end
-
-		local nowServer = workspace:GetServerTimeNow()
-		if resetCooldownUntil > nowServer then
-			if config.debugSnapshots then
-				print("[auto fish] reset on cooldown:", math.ceil(resetCooldownUntil - nowServer), "s")
-			end
-			return false
-		end
-		if os.clock() - lastResetRequestClock < 4 then
+			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+			if hum then hum.Health = 0; return true end
 			return false
 		end
 
-		lastResetRequestClock = os.clock()
-		if pathCtrl and type(pathCtrl.stop) == "function" then
-			pathCtrl.stop()
-		end
-		setMiniActive(false)
-		warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
-
-		if requestGameReset() then
-			local deadline = os.clock() + 2
-			while running() and os.clock() < deadline do
-				local curChar = player.Character
-				if curChar and curChar ~= oldChar and curChar.Parent then
-					local curHum = curChar:FindFirstChildOfClass("Humanoid")
-					local curRoot = curChar:FindFirstChild("HumanoidRootPart") :: BasePart?
-					if curHum and curRoot and curHum.Health > 0 then
-						break
+		local function tryResetCharacterForDistance(goal: Vector3, reason: string?): boolean
+			if not running() or isSelling then return false end
+			local oldChar, humanoid, root = getCharacter()
+			if not root or not root.Parent or humanoid.Health <= 0 then return false end
+			local dist = (root.Position - goal).Magnitude
+			if dist <= config.spotResetDistance then return false end
+			local nowServer = workspace:GetServerTimeNow()
+			if resetCooldownUntil > nowServer or (os.clock() - lastResetRequestClock < 4) then return false end
+			lastResetRequestClock = os.clock()
+			pathCtrl.stop(); setMiniActive(false)
+			warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
+			if requestGameReset() then
+				local deadline = os.clock() + 2
+				while running() and os.clock() < deadline do
+					local curChar = player.Character
+					if curChar and curChar ~= oldChar and curChar.Parent then
+						local curHum = curChar:FindFirstChildOfClass("Humanoid")
+						local curRoot = curChar:FindFirstChild("HumanoidRootPart") :: BasePart?
+						if curHum and curRoot and curHum.Health > 0 then break end
 					end
+					task.wait(0.08)
 				end
-				task.wait(0.08)
-			end
-			return true
-		end
-		return false
-	end
-
-	local function findSellFishChoice(): TextButton?
-		local pGui = player:FindFirstChildOfClass("PlayerGui")
-		if not pGui then return nil end
-		for _, d in ipairs(pGui:GetDescendants()) do
-			if d:IsA("TextButton") and d.Visible then
-				local txt = normalizeUiText(d.Text)
-				if txt:find("sell fish", 1, true) then
-					return d
-				end
-			end
-		end
-		return nil
-	end
-
-	local function getQuadObject(ref)
-		if typeof(ref) == "Instance" and ref:IsA("GuiObject") then
-			return ref
-		end
-		if type(ref) == "table" and typeof(ref.__object) == "Instance" and ref.__object:IsA("GuiObject") then
-			return ref.__object
-		end
-		return nil
-	end
-
-	local function findButtonInRoot(root: Instance?, names: { string }): GuiObject?
-		if not root then return nil end
-		for _, target in ipairs(names) do
-			local low = normalizeUiText(target)
-			for _, desc in ipairs(root:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then
-					local nameNorm = normalizeUiText(desc.Name)
-					local labelNorm = getButtonLabelText(desc)
-					if (labelNorm ~= "" and labelNorm:find(low, 1, true)) or nameNorm:find(low, 1, true) then
-						return desc
-					end
-				end
-			end
-		end
-		return nil
-	end
-
-	local function findButtonByNameOrText(names: { string }): GuiObject?
-		local shopWin = getQuadObject(FishingShopUI and FishingShopUI.Window)
-		local found = findButtonInRoot(shopWin, names)
-		if found then return found end
-		local pGui = player:FindFirstChildOfClass("PlayerGui")
-		return findButtonInRoot(pGui, names)
-	end
-
-	local function findFirstSelectableInSellGrid(): GuiObject?
-		local store = FishingShopUI and FishingShopUI.Store
-		local grid = store and getQuadObject(store.SellGrid)
-		if not grid then return nil end
-		for _, desc in ipairs(grid:GetDescendants()) do
-			if desc:IsA("GuiButton") and desc.Visible then
-				return desc
-			end
-		end
-		return nil
-	end
-
-	local function isCancelLikeButton(_btn: GuiButton, labelText: string, nameText: string): boolean
-		for _, bad in ipairs({ "cancel", "close", "exit", "no", "decline", "dismiss", "back" }) do
-			if labelText:find(bad, 1, true) or nameText:find(bad, 1, true) then
 				return true
 			end
+			return false
 		end
-		return labelText == "x" or nameText == "x"
-	end
 
-	local function findConfirmYesButton(): GuiObject?
-		local store = FishingShopUI and FishingShopUI.Store
-		local frame = store and getQuadObject(store.sellConfirmFrame)
-		if frame then
-			for _, desc in ipairs(frame:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then
-					local label = getButtonLabelText(desc)
-					local name = normalizeUiText(desc.Name)
-					if not isCancelLikeButton(desc, label, name) then
-						if label == "sell" or label:find("sell", 1, true) or label:find("confirm", 1, true) or label:find("yes", 1, true) then
+		local function findSellFishChoice(): TextButton?
+			local pGui = player:FindFirstChildOfClass("PlayerGui")
+			if not pGui then return nil end
+			for _, d in ipairs(pGui:GetDescendants()) do
+				if d:IsA("TextButton") and d.Visible and normalizeUiText(d.Text):find("sell fish", 1, true) then return d end
+			end
+			return nil
+		end
+
+		local function getQuadObject(ref)
+			if typeof(ref) == "Instance" and ref:IsA("GuiObject") then return ref end
+			if type(ref) == "table" and typeof(ref.__object) == "Instance" and ref.__object:IsA("GuiObject") then return ref.__object end
+			return nil
+		end
+
+		local function findButtonInRoot(root: Instance?, names: { string }): GuiObject?
+			if not root then return nil end
+			for _, target in ipairs(names) do
+				local low = normalizeUiText(target)
+				for _, desc in ipairs(root:GetDescendants()) do
+					if desc:IsA("GuiButton") and desc.Visible then
+						local nameNorm = normalizeUiText(desc.Name)
+						local labelNorm = getButtonLabelText(desc)
+						if (labelNorm ~= "" and labelNorm:find(low, 1, true)) or nameNorm:find(low, 1, true) then return desc end
+					end
+				end
+			end
+			return nil
+		end
+
+		local function findButtonByNameOrText(names: { string }): GuiObject?
+			local found = findButtonInRoot(getQuadObject(FishingShopUI and FishingShopUI.Window), names)
+			if found then return found end
+			return findButtonInRoot(player:FindFirstChildOfClass("PlayerGui"), names)
+		end
+
+		local function findFirstSelectableInSellGrid(): GuiObject?
+			local grid = FishingShopUI and FishingShopUI.Store and getQuadObject(FishingShopUI.Store.SellGrid)
+			if not grid then return nil end
+			for _, desc in ipairs(grid:GetDescendants()) do
+				if desc:IsA("GuiButton") and desc.Visible then return desc end
+			end
+			return nil
+		end
+
+		local function isCancelLikeButton(labelText: string, nameText: string): boolean
+			for _, bad in ipairs({ "cancel", "close", "exit", "no", "decline", "dismiss", "back" }) do
+				if labelText:find(bad, 1, true) or nameText:find(bad, 1, true) then return true end
+			end
+			return labelText == "x" or nameText == "x"
+		end
+
+		local function findConfirmYesButton(): GuiObject?
+			local frame = FishingShopUI and FishingShopUI.Store and getQuadObject(FishingShopUI.Store.sellConfirmFrame)
+			if frame then
+				for _, desc in ipairs(frame:GetDescendants()) do
+					if desc:IsA("GuiButton") and desc.Visible then
+						local label, name = getButtonLabelText(desc), normalizeUiText(desc.Name)
+						if not isCancelLikeButton(label, name) and (label == "sell" or label:find("sell", 1, true) or label:find("confirm", 1, true) or label:find("yes", 1, true)) then
 							return desc
 						end
 					end
 				end
-			end
-
-			local fallback: GuiObject? = nil
-			for _, desc in ipairs(frame:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then
-					local label = getButtonLabelText(desc)
-					local name = normalizeUiText(desc.Name)
-					if not isCancelLikeButton(desc, label, name) then
+				local fallback = nil
+				for _, desc in ipairs(frame:GetDescendants()) do
+					if desc:IsA("GuiButton") and desc.Visible and not isCancelLikeButton(getButtonLabelText(desc), normalizeUiText(desc.Name)) then
 						fallback = desc
 					end
 				end
+				if fallback then return fallback end
 			end
-			if fallback then return fallback end
-		end
-		return findButtonByNameOrText(config.confirmButtonNames)
-	end
-
-	local function openShopViaChoices(prompt: ProximityPrompt?): boolean
-		if not FishingShopUI or not FishingShopUI.Window then return false end
-		if FishingShopUI.Window.Visible == true then
-			pcall(function() FishingShopUI.Store.IsBuyPage = false end)
-			return true
+			return findButtonByNameOrText(config.confirmButtonNames)
 		end
 
-		if prompt and prompt:IsA("ProximityPrompt") then
-			pcall(function()
-				if type(fireproximityprompt) == "function" then
-					fireproximityprompt(prompt)
-				else
-					prompt:InputHoldBegin()
-					task.wait(math.max(prompt.HoldDuration, 0.08))
-					prompt:InputHoldEnd()
-				end
-			end)
-		end
-
-		for attempt = 1, 3 do
-			waitUntilNoTimeout(function()
-				return findSellFishChoice() ~= nil
-			end, 0.08)
-
-			local choiceBtn = findSellFishChoice()
-			if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
-				if config.debugSnapshots then
-					local labelText = choiceBtn:IsA("TextButton") and choiceBtn.Text or ""
-					print("[auto sell] choices target (try " .. attempt .. "):", choiceBtn:GetFullName(), "| text:", labelText)
-				end
-				focusAndPress(choiceBtn, false, true)
-			end
-
-			local opened = waitUntilNoTimeout(function()
-				local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
-				return ok and vis
-			end, 0.1)
-
-			if opened then
+		local function openShopViaChoices(prompt: ProximityPrompt?): boolean
+			if not FishingShopUI or not FishingShopUI.Window then return false end
+			if FishingShopUI.Window.Visible == true then pcall(function() FishingShopUI.Store.IsBuyPage = false end); return true end
+			if prompt and prompt:IsA("ProximityPrompt") then
 				pcall(function()
-					if FishingShopUI.Store then
-						FishingShopUI.Store.IsBuyPage = false
-					end
+					if type(fireproximityprompt) == "function" then fireproximityprompt(prompt)
+					else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
 				end)
-				return true
 			end
+			for _ = 1, 3 do
+				waitUntilNoTimeout(function() return findSellFishChoice() ~= nil end, 0.08)
+				local choiceBtn = findSellFishChoice()
+				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then focusAndPress(choiceBtn) end
+				local opened = waitUntilNoTimeout(function()
+					local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
+					return ok and vis
+				end, 0.1)
+				if opened then pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end); return true end
+			end
+			warn("[auto fish] shop didn't open (check Sell Fish TextButton / prompt)")
+			return false
 		end
 
-		warn("[auto fish] shop didn't open (check Sell Fish TextButton / prompt)")
-		return false
-	end
-
-	local function shouldAutoSell(ignoreCooldown: boolean?)
-		if forceSellPending then
-			forceSellPending = false
-			return true, "force_sell"
-		end
-		syncConfigFromBridge()
-		if not ignoreCooldown and (os.clock() - lastSellAttempt < config.sellCooldown) then
+		local function shouldAutoSell(ignoreCooldown: boolean?)
+			if forceSellPending then forceSellPending = false; return true, "force_sell" end
+			syncConfigFromBridge()
+			if not ignoreCooldown and (os.clock() - lastSellAttempt < config.sellCooldown) then return false, nil end
+			local count, gameCap = getBagStats()
+			if config.failSafeFullSell and gameCap > 0 and count >= gameCap then return true, "fail_safe_full" end
+			if not config.autoSellEnabled then return false, nil end
+			local limit = getEffectiveLimit(gameCap)
+			if limit > 0 and count >= limit then return true, "cap_limit" end
 			return false, nil
 		end
-		local count, gameCap = getBagStats()
-		if config.failSafeFullSell and gameCap > 0 and count >= gameCap then
-			return true, "fail_safe_full"
-		end
-		if not config.autoSellEnabled then
-			return false, nil
-		end
-		local limit = getEffectiveLimit(gameCap)
-		if limit > 0 and count >= limit then
-			return true, "cap_limit"
-		end
-		return false, nil
-	end
 
-	local function runSellAllCycle(reason: string?)
-		if not running() then return false end
-		dismissResultIfStuck()
-		local snap = FishAdapter.read(FishUI)
-		if snap.isFishing or snap.isMinigameMode or snap.isResultMode then return false end
-
-		setSellingState(true)
-		lastSellAttempt = os.clock()
-		pathCtrl.stop()
-
-		local function finishSell(result: boolean)
-			setSellingState(false)
-			getBagStats()
-			return result
-		end
-
-		local _, _, root = getCharacter()
-		local prompt, shopPos, arriveRadius = findShopPromptAndPos()
-
-		local c, cap = getBagStats()
-		print("[auto sell] trigger:", reason or "manual", "| bag:", c .. "/" .. cap, "| shopPos:", tostring(shopPos), "| radius:", arriveRadius)
-
-		if shopPos and (root.Position - shopPos).Magnitude > arriveRadius then
-			local okWalk, walkReason = pathCtrl.walkTo(shopPos, math.max(2.5, arriveRadius - 1), function() return not running() end)
-			print("[auto sell] walk result:", okWalk, walkReason)
-			_, _, root = getCharacter()
-			if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then
-				warn("[auto sell] aborted: did not reach FishShop")
-				return finishSell(false)
+		local function runSellAllCycle(reason: string?)
+			if not running() then return false end
+			dismissResultIfStuck()
+			local snap = FishAdapter.read(FishUI)
+			if snap.isFishing or snap.isMinigameMode or snap.isResultMode then return false end
+			setSellingState(true); lastSellAttempt = os.clock(); pathCtrl.stop()
+			local function finishSell(result: boolean) setSellingState(false); getBagStats(); return result end
+			local _, _, root = getCharacter()
+			local prompt, shopPos, arriveRadius = findShopPromptAndPos()
+			if shopPos and (root.Position - shopPos).Magnitude > arriveRadius then
+				local okWalk = pathCtrl.walkTo(shopPos, math.max(2.5, arriveRadius - 1), function() return not running() end)
+				_, _, root = getCharacter()
+				if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then return finishSell(false) end
 			end
-		end
-
-		if not openShopViaChoices(prompt) then
-			return finishSell(false)
-		end
-
-		local store = FishingShopUI.Store
-		local soldAny = false
-		local noProgressStreak = 0
-
-		waitUntilNoTimeout(function()
-			return findFirstSelectableInSellGrid() ~= nil
-		end, 0.1)
-
-		for _ = 1, config.maxSellRounds do
-			if not running() then break end
-			local beforeCount = getBagStats()
-			local gridItem = findFirstSelectableInSellGrid()
-			if beforeCount <= 0 and not gridItem then
-				break
-			end
-
-			if gridItem then
-				focusAndPress(gridItem, false, true)
-				task.wait(0.22)
-			end
-
-			local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
-			if not sellAllGui then break end
-			focusAndPress(sellAllGui, false, true)
-
-			local confirmShown = waitUntilNoTimeout(function()
-				local ok, tr = pcall(function() return tonumber(store.sellConfirmTransparency) or 1 end)
-				return ok and tr < 1
-			end, 0.08)
-
-			if confirmShown then
-				local yesBtn = findConfirmYesButton()
-				if yesBtn then
-					if config.debugSnapshots then
-						print("[auto sell] confirm yes:", yesBtn:GetFullName(), "| label:", getButtonLabelText(yesBtn))
-					end
-					focusAndPress(yesBtn, false, true)
+			if not openShopViaChoices(prompt) then return finishSell(false) end
+			local store, soldAny, noProgressStreak = FishingShopUI.Store, false, 0
+			waitUntilNoTimeout(function() return findFirstSelectableInSellGrid() ~= nil end, 0.1)
+			for _ = 1, config.maxSellRounds do
+				if not running() then break end
+				local beforeCount = getBagStats()
+				local gridItem = findFirstSelectableInSellGrid()
+				if beforeCount <= 0 and not gridItem then break end
+				if gridItem then focusAndPress(gridItem); task.wait(0.22) end
+				local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
+				if not sellAllGui then break end
+				focusAndPress(sellAllGui)
+				local confirmShown = waitUntilNoTimeout(function()
+					local ok, tr = pcall(function() return tonumber(store.sellConfirmTransparency) or 1 end)
+					return ok and tr < 1
+				end, 0.08)
+				if confirmShown then
+					local yesBtn = findConfirmYesButton()
+					if yesBtn then focusAndPress(yesBtn) end
 				end
+				task.wait(0.6)
+				local afterCount = getBagStats()
+				if afterCount < beforeCount then soldAny = true; noProgressStreak = 0
+				elseif not confirmShown then
+					focusAndPress(sellAllGui); task.wait(0.5); afterCount = getBagStats()
+					if afterCount < beforeCount then soldAny = true; noProgressStreak = 0 else noProgressStreak += 1 end
+				else noProgressStreak += 1 end
+				if noProgressStreak >= 4 then break end
 			end
-
-			task.wait(0.6)
-			local afterCount = getBagStats()
-			if afterCount < beforeCount then
-				soldAny = true
-				noProgressStreak = 0
-			elseif not confirmShown then
-				focusAndPress(sellAllGui, false, true)
-				task.wait(0.5)
-				afterCount = getBagStats()
-				if afterCount < beforeCount then
-					soldAny = true
-					noProgressStreak = 0
-				else
-					noProgressStreak += 1
-				end
-			else
-				noProgressStreak += 1
-			end
-
-			if noProgressStreak >= 4 then
-				warn("[auto sell] no bag progress after 4 rounds, stopping sell loop")
-				break
-			end
+			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
+			if closeBtn then focusAndPress(closeBtn) end
+			pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
+			return finishSell(soldAny)
 		end
 
-		local closeBtn = findButtonByNameOrText(config.closeButtonNames)
-		if closeBtn then
-			focusAndPress(closeBtn, false, true)
+		local spotBlacklist = {}
+		local function isSpotBlacklisted(spotId) local exp = spotBlacklist[spotId]; if not exp then return false end; if os.clock() >= exp then spotBlacklist[spotId] = nil; return false end; return true end
+		local function blacklistSpot(spotId, ttl) if spotId ~= nil then spotBlacklist[spotId] = os.clock() + (ttl or config.spotBlacklistTtl) end end
+		local function isSpotUsable(spot)
+			if not spot or not spot.Parent or spot:GetAttribute("occupied") == true then return false end
+			local spotId = spot:GetAttribute("spotId")
+			return spotId ~= nil and not isSpotBlacklisted(spotId)
 		end
-		pcall(function()
-			if FishingShopUI and FishingShopUI.Window then
-				FishingShopUI.Window.Visible = false
+		local function findSpotById(targetId: string): Model?
+			if targetId == "" or targetId == "Auto (Saved First)" then return nil end
+			for _, spot in ipairs(fishingPoints:GetChildren()) do
+				if spot:IsA("Model") and tostring(spot:GetAttribute("spotId") or "") == targetId then return spot end
 			end
-		end)
-
-		return finishSell(soldAny)
-	end
-
-	local spotBlacklist = {}
-	local function isSpotBlacklisted(spotId)
-		local exp = spotBlacklist[spotId]
-		if not exp then return false end
-		if os.clock() >= exp then spotBlacklist[spotId] = nil; return false end
-		return true
-	end
-
-	local function blacklistSpot(spotId, ttl)
-		if spotId ~= nil then spotBlacklist[spotId] = os.clock() + (ttl or config.spotBlacklistTtl) end
-	end
-
-	local function isSpotUsable(spot)
-		if not spot or not spot.Parent then return false end
-		if spot:GetAttribute("occupied") == true then return false end
-		local spotId = spot:GetAttribute("spotId")
-		return spotId ~= nil and not isSpotBlacklisted(spotId)
-	end
-
-	local function findSpotById(targetId: string): Model?
-		if targetId == "" or targetId == "Auto (Saved First)" then return nil end
-		for _, spot in ipairs(fishingPoints:GetChildren()) do
-			if spot:IsA("Model") and tostring(spot:GetAttribute("spotId") or "") == targetId then
-				return spot
-			end
+			return nil
 		end
-		return nil
-	end
-
-	local function findNearestSpotWithinRadius(rootPos: Vector3, maxRadius: number)
-		local closest, closestDist = nil, math.huge
-		for _, spot in ipairs(fishingPoints:GetChildren()) do
-			if spot:IsA("Model") then
-				local spotId = spot:GetAttribute("spotId")
-				if spotId ~= nil then
+		local function findNearestSpotWithinRadius(rootPos: Vector3, maxRadius: number)
+			local closest, closestDist = nil, math.huge
+			for _, spot in ipairs(fishingPoints:GetChildren()) do
+				if spot:IsA("Model") and spot:GetAttribute("spotId") ~= nil then
 					local ok, pivot = pcall(function() return spot:GetPivot() end)
 					if ok and pivot then
 						local dist = (rootPos - pivot.Position).Magnitude
-						if dist <= maxRadius and dist < closestDist then
-							closest, closestDist = spot, dist
-						end
+						if dist <= maxRadius and dist < closestDist then closest, closestDist = spot, dist end
 					end
 				end
 			end
+			return closest, closestDist
 		end
-		return closest, closestDist
-	end
-
-	local function getPreferredSpot(rootPos: Vector3): Model?
-		local savedIds = decodeStringList(player:GetAttribute(attrSavedSpots))
-		local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
-
-		if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
+		local function getPreferredSpot(rootPos: Vector3): Model?
+			local savedIds = decodeStringList(player:GetAttribute(attrSavedSpots))
+			local selectedId = tostring(player:GetAttribute(attrSelectedSpot) or "Auto (Saved First)")
+			if selectedId ~= "" and selectedId ~= "Auto (Saved First)" then
+				for _, id in ipairs(savedIds) do
+					if id == selectedId then
+						local chosenSpot = findSpotById(selectedId)
+						if chosenSpot and isSpotUsable(chosenSpot) then return chosenSpot end
+						break
+					end
+				end
+			end
 			for _, id in ipairs(savedIds) do
-				if id == selectedId then
-					local chosenSpot = findSpotById(selectedId)
-					if chosenSpot and isSpotUsable(chosenSpot) then
-						return chosenSpot
-					end
-					break
-				end
+				local savedSpot = findSpotById(id)
+				if savedSpot and isSpotUsable(savedSpot) then return savedSpot end
 			end
-		end
-
-		for _, id in ipairs(savedIds) do
-			local savedSpot = findSpotById(id)
-			if savedSpot and isSpotUsable(savedSpot) then
-				return savedSpot
-			end
-		end
-
-		local closest, closestDist = nil, math.huge
-		for _, spot in ipairs(fishingPoints:GetChildren()) do
-			if spot:IsA("Model") and isSpotUsable(spot) then
-				local ok, pivot = pcall(function() return spot:GetPivot() end)
-				if ok and pivot then
-					local dist = (rootPos - pivot.Position).Magnitude
-					if dist < closestDist then
-						closest, closestDist = spot, dist
+			local closest, closestDist = nil, math.huge
+			for _, spot in ipairs(fishingPoints:GetChildren()) do
+				if spot:IsA("Model") and isSpotUsable(spot) then
+					local ok, pivot = pcall(function() return spot:GetPivot() end)
+					if ok and pivot then
+						local dist = (rootPos - pivot.Position).Magnitude
+						if dist < closestDist then closest, closestDist = spot, dist end
 					end
 				end
 			end
+			return closest
 		end
-		return closest
-	end
 
-	local scanResultSeq = tonumber(player:GetAttribute(attrScanSeq)) or 0
-	local lastScanReqSeen = tonumber(player:GetAttribute(attrScanReq)) or 0
-	local scanConn = track(player:GetAttributeChangedSignal(attrScanReq):Connect(function()
-		if player:GetAttribute(attrSession) ~= bridgeSession then return end
-		local req = tonumber(player:GetAttribute(attrScanReq)) or 0
-		if req == lastScanReqSeen then return end
-		lastScanReqSeen = req
-
-		local char = player.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-		scanResultSeq += 1
-		if not root or not root.Parent then
-			player:SetAttribute(attrScanOk, false)
-			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "Character not found to check position.")
+		local scanResultSeq = tonumber(player:GetAttribute(attrScanSeq)) or 0
+		local lastScanReqSeen = tonumber(player:GetAttribute(attrScanReq)) or 0
+		local scanConn = track(player:GetAttributeChangedSignal(attrScanReq):Connect(function()
+			if player:GetAttribute(attrSession) ~= bridgeSession then return end
+			local req = tonumber(player:GetAttribute(attrScanReq)) or 0
+			if req == lastScanReqSeen then return end
+			lastScanReqSeen = req
+			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
+			scanResultSeq += 1
+			if not root or not root.Parent then
+				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "Character not found to check position."); player:SetAttribute(attrScanSeq, scanResultSeq); return
+			end
+			local spot, dist = findNearestSpotWithinRadius(root.Position, config.spotScanRadius)
+			if not spot then
+				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs."); player:SetAttribute(attrScanSeq, scanResultSeq); return
+			end
+			local spotId = tostring(spot:GetAttribute("spotId") or "")
+			player:SetAttribute(attrScanOk, spotId ~= ""); player:SetAttribute(attrScanSpotId, spotId)
+			player:SetAttribute(attrScanMsg, spotId ~= "" and string.format("Found %s (%.1f studs)", spotId, dist) or "Nearest spot has no spotId.")
 			player:SetAttribute(attrScanSeq, scanResultSeq)
-			return
+		end))
+		onCleanup(function() pcall(function() scanConn:Disconnect() end) end)
+
+		getCharacter()
+		waitForFishingSystemsReadyNoTimeout()
+
+		local currentSpot: Model? = nil
+		local spotDirty = false
+		track(player:GetAttributeChangedSignal(attrSelectedSpot):Connect(function() spotDirty = true; pathCtrl.stop() end))
+		track(player:GetAttributeChangedSignal(attrSavedSpots):Connect(function() spotDirty = true; pathCtrl.stop() end))
+		track(player:GetAttributeChangedSignal(attrEnabled):Connect(function()
+			if isEnabled() then spotDirty = true else pathCtrl.stop(); player:SetAttribute(attrLastActivity, "Paused") end
+		end))
+
+		local catches, failures, consecutiveFailures = 0, 0, 0
+		player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
+		logStage("ReadyToStart")
+
+		do
+			local initCount, initCap = getBagStats()
+			print("[startup bag]", initCount .. "/" .. initCap, "| limit:", config.bagMaxLimit)
+			local needStartupSell, startupReason = shouldAutoSell(true)
+			if needStartupSell and running() then
+				local okRun, err = pcall(runSellAllCycle, startupReason)
+				setSellingState(false)
+				if not okRun then warn("[auto sell] startup error:", err) end
+			end
 		end
 
-		local spot, dist = findNearestSpotWithinRadius(root.Position, config.spotScanRadius)
-		if not spot then
-			player:SetAttribute(attrScanOk, false)
-			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs.")
-			player:SetAttribute(attrScanSeq, scanResultSeq)
-			return
-		end
-
-		local spotId = tostring(spot:GetAttribute("spotId") or "")
-		if spotId == "" then
-			player:SetAttribute(attrScanOk, false)
-			player:SetAttribute(attrScanSpotId, "")
-			player:SetAttribute(attrScanMsg, "Nearest spot has no spotId.")
-			player:SetAttribute(attrScanSeq, scanResultSeq)
-			return
-		end
-
-		player:SetAttribute(attrScanOk, true)
-		player:SetAttribute(attrScanSpotId, spotId)
-		player:SetAttribute(attrScanMsg, string.format("Found %s (%.1f studs)", spotId, dist))
-		player:SetAttribute(attrScanSeq, scanResultSeq)
-	end))
-	onCleanup(function() pcall(function() scanConn:Disconnect() end) end)
-
-	getCharacter()
-	waitForFishingSystemsReadyNoTimeout()
-
-	local currentSpot: Model? = nil
-	local spotDirty = false
-
-	track(player:GetAttributeChangedSignal(attrSelectedSpot):Connect(function()
-		spotDirty = true
-		pathCtrl.stop()
-	end))
-	track(player:GetAttributeChangedSignal(attrSavedSpots):Connect(function()
-		spotDirty = true
-		pathCtrl.stop()
-	end))
-	track(player:GetAttributeChangedSignal(attrEnabled):Connect(function()
-		if isEnabled() then
-			spotDirty = true
-		else
-			pathCtrl.stop()
-			player:SetAttribute(attrLastActivity, "Paused")
-		end
-	end))
-
-	local catches, failures, consecutiveFailures = 0, 0, 0
-	player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
-	logStage("ReadyToStart")
-	print("[auto fish] ready (Home + Main + Misc + BiomeWebhook + ForceSell)")
-
-	do
-		local initCount, initCap = getBagStats()
-		print("[startup bag]", initCount .. "/" .. initCap, "| limit:", config.bagMaxLimit)
-		local needStartupSell, startupReason = shouldAutoSell(true)
-		if needStartupSell and running() then
-			local okRun, err = pcall(runSellAllCycle, startupReason)
-			setSellingState(false)
-			if not okRun then warn("[auto sell] startup error:", err) end
-		end
-	end
-
-	while player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession do
-		if not isEnabled() then
+		while player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession do
+			if not isEnabled() then setMiniActive(false); player:SetAttribute(attrLastActivity, "Paused"); task.wait(0.25); continue end
+			local needSell, sellReason = shouldAutoSell(false)
+			if needSell then
+				local okRun, soldOrErr = pcall(runSellAllCycle, sellReason)
+				setSellingState(false)
+				if not okRun then warn("[auto sell] runtime error:", soldOrErr) end
+				dismissResultIfStuck(); task.wait(0.25); continue
+			end
+			local _, _, root = getCharacter()
+			if spotDirty or not isSpotUsable(currentSpot) then spotDirty = false; currentSpot = getPreferredSpot(root.Position) end
+			if not currentSpot then player:SetAttribute(attrLastActivity, "Waiting Spot"); table.clear(spotBlacklist); task.wait(1.2); continue end
+			local spot = currentSpot :: Model
+			local spotId = spot:GetAttribute("spotId")
+			local goal = spot:GetPivot().Position
+			if tryResetCharacterForDistance(goal, "spot_distance") then currentSpot = nil; continue end
+			if (root.Position - goal).Magnitude > config.spotLeashDistance then
+				player:SetAttribute(attrLastActivity, "Walking to Spot")
+				local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) or forceSellPending end)
+				if not running() then continue end
+				if not ok then if reason == "invalid" then blacklistSpot(spotId); currentSpot = nil end; task.wait(0.35); continue end
+			end
+			waitUntilNoTimeout(function() return FishAdapter.read(FishUI).visible end, 0.1)
+			_, _, root = getCharacter()
+			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot) then blacklistSpot(spotId, 10); currentSpot = nil; task.wait(0.35); continue end
+			local preSnap = FishAdapter.read(FishUI)
+			if preSnap.isResultMode then dismissResultIfStuck(); task.wait(config.betweenCasts); continue end
+			if preSnap.isFishing or preSnap.isMinigameMode then task.wait(0.35); continue end
+			player:SetAttribute(attrLastActivity, "Casting")
+			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spotId); currentSpot = nil; consecutiveFailures += 1; continue end
+			player:SetAttribute(attrLastActivity, "Reeling")
+			local status = miniCtrl.run(FishUI, reelInput)
 			setMiniActive(false)
-			player:SetAttribute(attrLastActivity, "Paused")
-			task.wait(0.25)
-			continue
-		end
-
-		local needSell, sellReason = shouldAutoSell(false)
-		if needSell then
-			local okRun, soldOrErr = pcall(runSellAllCycle, sellReason)
-			setSellingState(false)
-			if not okRun then
-				warn("[auto sell] runtime error:", soldOrErr)
-			elseif config.debugSnapshots then
-				local c, cap = getBagStats()
-				print("[auto sell] done | sold:", soldOrErr, "| bag:", c .. "/" .. cap)
-			end
-			dismissResultIfStuck()
-			task.wait(0.25)
-			continue
-		end
-
-		local _, _, root = getCharacter()
-		if spotDirty or not isSpotUsable(currentSpot) then
-			spotDirty = false
-			currentSpot = getPreferredSpot(root.Position)
-		end
-
-		if not currentSpot then
-			player:SetAttribute(attrLastActivity, "Waiting Spot")
-			table.clear(spotBlacklist)
-			task.wait(1.2)
-			continue
-		end
-
-		local spot = currentSpot :: Model
-		local spotId = spot:GetAttribute("spotId")
-		local goal = spot:GetPivot().Position
-
-		if tryResetCharacterForDistance(goal, "spot_distance") then
-			currentSpot = nil
-			continue
-		end
-
-		if (root.Position - goal).Magnitude > config.spotLeashDistance then
-			player:SetAttribute(attrLastActivity, "Walking to Spot")
-			local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot) or forceSellPending end)
 			if not running() then continue end
-			if not ok then
-				if reason == "invalid" then blacklistSpot(spotId); currentSpot = nil end
-				task.wait(0.35); continue
-			end
-		end
-
-		waitUntilNoTimeout(function() return FishAdapter.read(FishUI).visible end, 0.1)
-		_, _, root = getCharacter()
-		local fresh = FishAdapter.read(FishUI)
-		if not fresh.visible or not isSpotUsable(spot) then
-			blacklistSpot(spotId, 10); currentSpot = nil; task.wait(0.35); continue
-		end
-
-		local preSnap = FishAdapter.read(FishUI)
-		if preSnap.isResultMode then
-			dismissResultIfStuck()
+			if status == "no_bite" or status == "cast_dropped" then blacklistSpot(spotId, 15); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue end
+			waitUntilNoTimeout(function() local s = FishAdapter.read(FishUI); return s.isResultMode or not s.isMinigameMode end, 0.05)
+			local result = FishAdapter.read(FishUI)
+			if result.isResultMode then
+				if result.rewardType == "Fish" then catches += 1; consecutiveFailures = 0; print("[auto fish] caught", result.rewardName, "| total", catches)
+				else failures += 1; consecutiveFailures += 1; warn("[auto fish]", result.rewardType, "| failures", failures) end
+				player:SetAttribute(attrCatchStats, string.format("Caught: %d | Fail: %d", catches, failures))
+				getBagStats(); dismissResultIfStuck()
+			else consecutiveFailures += 1 end
+			if consecutiveFailures >= config.maxConsecutiveFailures then warn("[auto fish] backing off after repeated failures"); table.clear(spotBlacklist); currentSpot = nil; consecutiveFailures = 0; task.wait(6) end
 			task.wait(config.betweenCasts)
-			continue
-		end
-		if preSnap.isFishing or preSnap.isMinigameMode then
-			task.wait(0.35)
-			continue
 		end
 
-		player:SetAttribute(attrLastActivity, "Casting")
-		if not pcall(function() Fishing.start.send(spotId) end) then
-			blacklistSpot(spotId); currentSpot = nil; consecutiveFailures += 1; continue
-		end
-
-		player:SetAttribute(attrLastActivity, "Reeling")
-		local status = miniCtrl.run(FishUI, reelInput)
-		setMiniActive(false)
-		if not running() then continue end
-
-		if status == "no_bite" or status == "cast_dropped" then
-			blacklistSpot(spotId, 15); currentSpot = nil; consecutiveFailures += 1; task.wait(0.35); continue
-		end
-
-		waitUntilNoTimeout(function()
-			local s = FishAdapter.read(FishUI)
-			return s.isResultMode or not s.isMinigameMode
-		end, 0.05)
-
-		local result = FishAdapter.read(FishUI)
-		if result.isResultMode then
-			if result.rewardType == "Fish" then
-				catches += 1; consecutiveFailures = 0
-				print("[auto fish] caught", result.rewardName, "| total", catches)
-			else
-				failures += 1; consecutiveFailures += 1
-				warn("[auto fish]", result.rewardType, "| failures", failures)
-			end
-			player:SetAttribute(attrCatchStats, string.format("Caught: %d | Fail: %d", catches, failures))
-			getBagStats()
-			dismissResultIfStuck()
-		else
-			consecutiveFailures += 1
-		end
-
-		if consecutiveFailures >= config.maxConsecutiveFailures then
-			warn("[auto fish] backing off after repeated failures")
-			table.clear(spotBlacklist); currentSpot = nil; consecutiveFailures = 0; task.wait(6)
-		end
-		task.wait(config.betweenCasts)
-	end
-
-	cleanupAll()
-	print("[auto fish] stopped | caught", catches, "| failures", failures)
-]==])
+		cleanupAll()
+		print("[auto fish] stopped | caught", catches, "| failures", failures)
+	]==])
+end)
