@@ -1255,7 +1255,7 @@ run_on_actor(actor, [==[
 		warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
 
 		if requestGameReset() then
-			local deadline = os.clock() + 4.5
+			local deadline = os.clock() + 2
 			while running() and os.clock() < deadline do
 				local curChar = player.Character
 				if curChar and curChar ~= oldChar and curChar.Parent then
