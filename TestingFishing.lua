@@ -118,6 +118,54 @@ for _, name in ipairs(BIOME_LIST) do
 	KNOWN_BIOMES[name] = true
 end
 
+local BIOME_COLORS = {
+	["NORMAL"] = 0xFFFFFF,
+	["WINDY"] = 0x9AE5FF,
+	["SNOWY"] = 0xDCEFF9,
+	["RAINY"] = 0x027CBD,
+	["SAND STORM"] = 0xFFA500,
+	["HELL"] = 0xFB4F29,
+	["STARFALL"] = 0x3050D1,
+	["HEAVEN"] = 0xE7DB43,
+	["LOST FOREST"] = 0x056B20,
+	["CORRUPTION"] = 0x540787,
+	["NULL"] = 0x3D3D3D,
+	["GLITCHED"] = 0x94F525,
+	["DREAMSPACE"] = 0xE736FF,
+	["CYBERSPACE"] = 0x181ED9,
+	["SINGULARITY"] = 0xC23C08,
+	["THE RADIANT FOREST"] = 0x9E1FC4,
+}
+
+local BIOME_IMAGE_BASE = "https://raw.githubusercontent.com/gustaslaoq/MobileMacro/main/images/"
+
+local function buildBiomeImageUrl(fileName: string): string
+	if fileName == "" then
+		return ""
+	end
+	local encoded = fileName:gsub(" ", "%%20")
+	return BIOME_IMAGE_BASE .. encoded
+end
+
+local BIOME_THUMBNAILS = {
+	["NORMAL"] = buildBiomeImageUrl("template.png"),
+	["WINDY"] = buildBiomeImageUrl("Windy.png"),
+	["SNOWY"] = buildBiomeImageUrl("Snowy.png"),
+	["RAINY"] = buildBiomeImageUrl("Rainy.png"),
+	["SAND STORM"] = buildBiomeImageUrl("Sand Storm.png"),
+	["HELL"] = buildBiomeImageUrl("Hell.png"),
+	["STARFALL"] = buildBiomeImageUrl("Starfall.png"),
+	["HEAVEN"] = buildBiomeImageUrl("Heaven.png"),
+	["LOST FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/LOST%20FOREST.png",
+	["CORRUPTION"] = buildBiomeImageUrl("Corruption.png"),
+	["NULL"] = buildBiomeImageUrl("Null.png"),
+	["GLITCHED"] = buildBiomeImageUrl("Glitched.png"),
+	["DREAMSPACE"] = buildBiomeImageUrl("Dreamspace.png"),
+	["CYBERSPACE"] = buildBiomeImageUrl("Cyberspace.jpg"),
+	["SINGULARITY"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/SINGULARITY.png",
+	["THE RADIANT FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/THE%20RADIANT%20FOREST.png",
+}
+
 local PING_MODES = { "Disable", "Role", "Everyone" }
 
 local function normalizeBiomeName(raw: any): string?
@@ -1159,34 +1207,66 @@ task.spawn(function()
 		return "", { parse = {} }
 	end
 
+	local function getDiscordTimestampTag(): string
+		local epoch = nil
+		pcall(function()
+			epoch = os.time()
+		end)
+		if type(epoch) ~= "number" or epoch <= 0 then
+			return ""
+		end
+		return string.format("<t:%d:F> (<t:%d:R>)", epoch, epoch)
+	end
+
 	local function buildEmbed(kind: string, prevBiome: string, currBiome: string)
 		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		local title, color = "", 0x5865F2
+		local title = getDiscordTimestampTag()
+		if title == "" then
+			title = os.date("!%A, %B %d, %Y at %I:%M %p UTC")
+		end
+
+		local description, color, thumbBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome
+		local includePrivateServer = false
 
 		if kind == "spawn" then
-			title = "**Biome Started**: " .. currBiome
-			color = 0x57F287
+			description = string.format("> # Biome Started - %s", currBiome)
+			color = BIOME_COLORS[currBiome] or 0x57F287
+			thumbBiome = currBiome
+			includePrivateServer = true
 		elseif kind == "ended" then
-			title = "> **Biome Ended**: " .. prevBiome
-			color = 0xED4245
+			description = string.format("> # Biome Ended - %s", prevBiome)
+			color = BIOME_COLORS[prevBiome] or 0xED4245
+			thumbBiome = prevBiome
+			includePrivateServer = false
 		else
-			title = string.format("> **Biome Webhook Test** (%s)", currBiome)
+			description = string.format("> # Biome Webhook Test - %s", currBiome)
+			color = BIOME_COLORS[currBiome] or 0x5865F2
+			thumbBiome = currBiome
+			includePrivateServer = true
 		end
 
 		local fields = {
+			{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
 			{ name = "Session Time", value = formatSessionTime(), inline = true },
 		}
-		if psLink ~= "" then
+		if includePrivateServer and psLink ~= "" then
 			table.insert(fields, { name = "Private Server", value = psLink, inline = false })
 		end
 
-		return {
+		local embed = {
 			title = title,
-			description = string.format("**%s** -> **%s**", prevBiome, currBiome),
+			description = description,
 			color = color,
 			fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		}
+
+		local thumbUrl = tostring(BIOME_THUMBNAILS[thumbBiome] or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if thumbUrl ~= "" then
+			embed.thumbnail = { url = thumbUrl }
+		end
+
+		return embed
 	end
 
 	local function flushTransitions(transitions, isTest: boolean?)
