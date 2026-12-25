@@ -1072,6 +1072,7 @@ end
 -- Branch A (Independent): Toggleable UI Biome Scanner (interval/2) + 2-Step Merged Transition Webhook Watcher
 task.spawn(function()
 	local cachedContainer: Instance? = nil
+	local lastGlitchedRawLogged = ""
 
 	local function countDirectTextLabels(inst: Instance): number
 		local n = 0
@@ -1112,8 +1113,13 @@ task.spawn(function()
 
 		for _, child in ipairs(cachedContainer:GetChildren()) do
 			if child:IsA("TextLabel") then
-				local biome = normalizeBiomeName(child.Text)
+				local rawText = child.Text
+				local biome = normalizeBiomeName(rawText)
 				if biome then
+					if biome == "GLITCHED" and rawText ~= lastGlitchedRawLogged then
+						lastGlitchedRawLogged = rawText
+						print("[biome raw]", biome, rawText)
+					end
 					return biome
 				end
 			end
@@ -1124,6 +1130,8 @@ task.spawn(function()
 	local lastBiomeState = nil
 	local pendingTransition = nil
 	local lastSendAt = 0
+	local lastNotifiedBiome = nil
+	local glitchedLatched = false
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 
 	local function buildMention(biomeName: string): (string, table)
@@ -1254,33 +1262,43 @@ task.spawn(function()
 						player:SetAttribute(attrBiomeCurrent, curr)
 						player:SetAttribute(attrBiomeSeq, (tonumber(player:GetAttribute(attrBiomeSeq)) or 0) + 1)
 					end
+
+					if curr ~= "GLITCHED" then
+						glitchedLatched = false
+					end
+
 					if lastBiomeState == nil then
 						lastBiomeState = curr
+						if curr == "GLITCHED" then
+							glitchedLatched = true
+						end
 					elseif pendingTransition then
-						if curr ~= pendingTransition.curr then
-							local merged = {
-								kind = "merged",
-								prev = pendingTransition.prev,
-								curr = curr,
-							}
-							pendingTransition = nil
-							lastBiomeState = curr
-							flushTransitions({ merged }, false)
+						local nextPrev = pendingTransition.prev
+						local nextCurr = curr
+						pendingTransition = nil
+						lastBiomeState = nextCurr
+
+						if nextCurr == "GLITCHED" and glitchedLatched then
+							-- Already notified for this GLITCHED run; wait until biome changes away
 						else
-							local single = {
-								kind = "single",
-								prev = pendingTransition.prev,
-								curr = pendingTransition.curr,
-							}
-							pendingTransition = nil
-							lastBiomeState = curr
-							flushTransitions({ single }, false)
+							local trKind = (nextCurr ~= nextPrev) and "merged" or "single"
+							if nextCurr == "GLITCHED" then
+								glitchedLatched = true
+							end
+							if nextCurr ~= lastNotifiedBiome or trKind == "merged" then
+								lastNotifiedBiome = nextCurr
+								flushTransitions({ { kind = trKind, prev = nextPrev, curr = nextCurr } }, false)
+							end
 						end
 					elseif curr ~= lastBiomeState then
-						pendingTransition = {
-							prev = lastBiomeState,
-							curr = curr,
-						}
+						if curr == "GLITCHED" and glitchedLatched then
+							lastBiomeState = curr
+						else
+							pendingTransition = {
+								prev = lastBiomeState,
+								curr = curr,
+							}
+						end
 					end
 				end
 			end
