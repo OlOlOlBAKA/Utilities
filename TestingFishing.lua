@@ -140,7 +140,7 @@ local function normalizeBiomeName(raw: any): string?
 	if KNOWN_BIOMES[s] then
 		return s
 	end
-	if s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
+	if s:match("^%[?%s*%x+%-%x+%-%x+%-%x+%-%x+%s*%]?$") or s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
 		return "GLITCHED"
 	end
 	local digitCount = select(2, s:gsub("%d", ""))
@@ -1099,6 +1099,13 @@ task.spawn(function()
 		return nil
 	end
 
+	local function isGlitchOverlayLabel(lbl: TextLabel): boolean
+		local c = lbl.TextColor3
+		local isRed = math.abs(c.R - 1) < 0.05 and math.abs(c.G - 0.341176) < 0.05 and math.abs(c.B - 0.341176) < 0.05
+		local isBlue = math.abs(c.R - 0.309804) < 0.05 and math.abs(c.G - 0.756863) < 0.05 and math.abs(c.B - 1) < 0.05
+		return (isRed or isBlue) and (not lbl.Visible or lbl.ZIndex < 2)
+	end
+
 	local function scanUiBiome(): string?
 		local playerGui = player:FindFirstChildOfClass("PlayerGui")
 		if not playerGui then return nil end
@@ -1111,8 +1118,9 @@ task.spawn(function()
 		end
 		if not cachedContainer then return nil end
 
+		local fallbackBiome: string? = nil
 		for _, child in ipairs(cachedContainer:GetChildren()) do
-			if child:IsA("TextLabel") then
+			if child:IsA("TextLabel") and not isGlitchOverlayLabel(child) then
 				local rawText = child.Text
 				local biome = normalizeBiomeName(rawText)
 				if biome then
@@ -1120,11 +1128,14 @@ task.spawn(function()
 						lastGlitchedRawLogged = rawText
 						print("[biome raw]", biome, rawText)
 					end
-					return biome
+					if child.ZIndex >= 2 then
+						return biome
+					end
+					fallbackBiome = fallbackBiome or biome
 				end
 			end
 		end
-		return nil
+		return fallbackBiome
 	end
 
 	local lastBiomeState = nil
