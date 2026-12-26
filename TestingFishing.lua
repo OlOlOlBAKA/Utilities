@@ -1052,9 +1052,11 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			notifyRayfield("Biome Webhook", "Test request queued.", 3)
 		end,
 	})
-
+	
 	pcall(function() Rayfield:LoadConfiguration() end)
 
+	Rayfield:SetVisibility(false)
+	
 	local postLoadSpots, postLoadSelected = loadSpotsFile()
 	local finalSpots = normalizeSpotList(postLoadSpots)
 	if #finalSpots == 0 then
