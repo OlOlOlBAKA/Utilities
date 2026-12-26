@@ -110,7 +110,7 @@ local AUTO_SPOT_LABEL = "Auto (Saved First)"
 local BIOME_LIST = {
 	"NORMAL", "WINDY", "SNOWY", "RAINY", "SAND STORM", "HELL", "STARFALL", "HEAVEN",
 	"LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
-	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST",
+	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST", "AURORA",
 }
 
 local KNOWN_BIOMES = {}
@@ -135,6 +135,7 @@ local BIOME_COLORS = {
 	["CYBERSPACE"] = 0x181ED9,
 	["SINGULARITY"] = 0xC23C08,
 	["THE RADIANT FOREST"] = 0x9E1FC4,
+	["AURORA"] = 0x9F73FF,
 }
 
 local BIOME_IMAGE_BASE = "https://raw.githubusercontent.com/gustaslaoq/MobileMacro/main/images/"
@@ -164,6 +165,7 @@ local BIOME_THUMBNAILS = {
 	["CYBERSPACE"] = buildBiomeImageUrl("Cyberspace.jpg"),
 	["SINGULARITY"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/SINGULARITY.png",
 	["THE RADIANT FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/THE%20RADIANT%20FOREST.png",
+	["AURORA"] = buildBiomeImageUrl("Aurora.png"),
 }
 
 local PING_MODES = { "Disable", "Role", "Everyone" }
