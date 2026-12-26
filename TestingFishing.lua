@@ -77,9 +77,6 @@ local attrSelling = "__FishBridgeSelling"
 local attrStartEpoch = "__FishScriptStartEpoch"
 local attrAutoExec = "__FishAutoExecEnabled"
 local attrAutoSell = "__FishAutoSellEnabled"
-local attrAutoDailyClaim = "__FishAutoDailyClaimEnabled"
-local attrDailyClaimForceReq = "__FishDailyClaimForceReq"
-local attrDailyHideUntil = "__FishDailyHideUntil"
 local attrBagMaxLimit = "__FishBagMaxLimit"
 local attrQueueSync = "__FishQueueSync"
 local attrScanReq = "__FishScanNearestReq"
@@ -649,8 +646,6 @@ player:SetAttribute(attrScanZ, 0)
 player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
-player:SetAttribute(attrDailyClaimForceReq, 0)
-if tonumber(player:GetAttribute(attrDailyHideUntil)) == nil then player:SetAttribute(attrDailyHideUntil, 0) end
 
 if type(player:GetAttribute(attrBiomeCurrent)) ~= "string" then player:SetAttribute(attrBiomeCurrent, "NORMAL") end
 if tonumber(player:GetAttribute(attrBiomeSeq)) == nil then player:SetAttribute(attrBiomeSeq, 0) end
@@ -661,7 +656,6 @@ if type(player:GetAttribute(attrCatchStats)) ~= "string" then player:SetAttribut
 if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttribute(attrLastActivity, "Starting") end
 if player:GetAttribute(attrAutoExec) == nil then player:SetAttribute(attrAutoExec, true) end
 if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSell, false) end
-if player:GetAttribute(attrAutoDailyClaim) == nil then player:SetAttribute(attrAutoDailyClaim, true) end
 if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
 
 local fileSpots, fileSelected = loadSpotsFile()
@@ -825,7 +819,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local homeTab = rayfieldWindow:CreateTab("Home")
 	local mainTab = rayfieldWindow:CreateTab("Main")
 	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook")
-	local dailyRewardTab = rayfieldWindow:CreateTab("Daily Reward")
 	local miscTab = rayfieldWindow:CreateTab("Misc")
 
 	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL (Scan: ON 3s)")
@@ -932,24 +925,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 				refreshHomeStatus()
 				notifyRayfield("Spot Manager", "Removed saved spot.", 3)
 			end
-		end,
-	})
-
-	dailyRewardTab:CreateToggle({
-		Name = "Auto Claim Daily Reward",
-		CurrentValue = player:GetAttribute(attrAutoDailyClaim) ~= false,
-		Flag = "AutoDailyClaimEnabled",
-		Callback = function(val)
-			player:SetAttribute(attrAutoDailyClaim, val == true)
-			refreshHomeStatus()
-		end,
-	})
-
-	dailyRewardTab:CreateButton({
-		Name = "Claim Now & Hide UI",
-		Callback = function()
-			player:SetAttribute(attrDailyClaimForceReq, (tonumber(player:GetAttribute(attrDailyClaimForceReq)) or 0) + 1)
-			notifyRayfield("Daily Reward", "Claim & hide requested.", 3)
 		end,
 	})
 
@@ -1322,6 +1297,7 @@ task.spawn(function()
 					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
 				end
 			elseif tr.kind == "merged" then
+				-- Ended always comes before Started in a combined post
 				if tr.prev ~= "NORMAL" then
 					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
 				end
@@ -1394,7 +1370,7 @@ task.spawn(function()
 						lastBiomeState = nextCurr
 
 						if nextCurr == "GLITCHED" and glitchedLatched then
-							-- Already notified for this GLITCHED run
+							-- Already notified for this GLITCHED run; wait until biome changes away
 						else
 							local trKind = (nextCurr ~= nextPrev) and "merged" or "single"
 							if nextCurr == "GLITCHED" then
@@ -2443,208 +2419,4 @@ task.spawn(function()
 		cleanupAll()
 		print("[auto fish] stopped | caught", catches, "| failures", failures)
 	]==])
-end)
-
--- Branch D (Event-Driven, No Main While Loop): Claim via EventDailyReward.Update.OnClientEvent + Short UI Hide Bursts
-task.spawn(function()
-	local GuiService = game:GetService("GuiService")
-
-	local disposed = false
-	local claiming = false
-	local lastClaimAt = 0
-	local lastForceSeen = tonumber(player:GetAttribute(attrDailyClaimForceReq)) or 0
-	local updateConn: RBXScriptConnection? = nil
-	local retryBindThread: thread? = nil
-
-	local function isSessionValid(): boolean
-		return (not disposed)
-			and Players.LocalPlayer == player
-			and player:GetAttribute(attrSession) == bridgeSession
-	end
-
-	local function getDailyFolder(): Instance?
-		local remoteRoot = ReplicatedStorage:FindFirstChild("Remote")
-		return remoteRoot and remoteRoot:FindFirstChild("EventDailyReward") or nil
-	end
-
-	local function hideDailyRewardUiOnce(): boolean
-		local pGui = player:FindFirstChildOfClass("PlayerGui")
-		if not pGui then return false end
-		local hiddenAny = false
-
-		for _, desc in ipairs(pGui:GetDescendants()) do
-			if desc:IsA("TextLabel") and desc.Text == "Daily Rewards" then
-				local cur: Instance? = desc.Parent
-				local topGui: GuiObject? = nil
-				while cur and cur ~= pGui do
-					if cur:IsA("GuiObject") then
-						topGui = cur
-						if cur.ZIndex >= 90 then break end
-					end
-					cur = cur.Parent
-				end
-				if topGui and topGui.Visible then
-					pcall(function() topGui.Visible = false end)
-					hiddenAny = true
-				end
-			elseif desc:IsA("ImageLabel") and desc.Visible and tostring(desc.Image):find("6031094678", 1, true) then
-				local win = desc:FindFirstAncestorOfClass("GuiObject")
-				if win and win.ZIndex >= 90 and win.Visible then
-					pcall(function() win.Visible = false end)
-					hiddenAny = true
-				end
-			end
-		end
-
-		pcall(function()
-			local sel = GuiService.SelectedObject
-			if sel then
-				local n = string.lower(sel.Name)
-				if n:find("claim", 1, true) or n:find("reward", 1, true) then
-					GuiService.SelectedObject = nil
-				end
-			end
-		end)
-
-		return hiddenAny
-	end
-
-	local function scheduleHideBursts()
-		hideDailyRewardUiOnce()
-		for _, delaySec in ipairs({ 0.25, 0.6, 1.2, 2.0, 3.2 }) do
-			task.delay(delaySec, function()
-				if isSessionValid() then
-					hideDailyRewardUiOnce()
-				end
-			end)
-		end
-	end
-
-	local function extractCanClaim(payload: any): boolean?
-		if type(payload) == "table" then
-			if type(payload.canClaim) == "boolean" then return payload.canClaim end
-			if type(payload.state) == "table" and type(payload.state.canClaim) == "boolean" then
-				return payload.state.canClaim
-			end
-		end
-		return nil
-	end
-
-	local function runClaim(force: boolean?, stateHint: any)
-		if not isSessionValid() or claiming then return end
-		local folder = getDailyFolder()
-		if not folder then return end
-
-		local getStateFn = folder:FindFirstChild("GetState")
-		local claimFn = folder:FindFirstChild("Claim")
-		if not (claimFn and claimFn:IsA("RemoteFunction")) then return end
-		if not force and player:GetAttribute(attrAutoDailyClaim) == false then return end
-		if not force and (os.clock() - lastClaimAt) < 15 then return end
-
-		claiming = true
-		local ok, err = pcall(function()
-			local canClaim = extractCanClaim(stateHint)
-			if canClaim == nil and getStateFn and getStateFn:IsA("RemoteFunction") then
-				local okState, state = pcall(function()
-					return getStateFn:InvokeServer()
-				end)
-				if okState then
-					canClaim = extractCanClaim(state)
-				end
-			end
-			if not canClaim and not force then return end
-
-			local okClaim, res1, res2 = pcall(function()
-				return claimFn:InvokeServer()
-			end)
-			if okClaim and res1 then
-				lastClaimAt = os.clock()
-				print("[daily claim] claimed from Update.OnClientEvent", res1, res2 or "")
-				scheduleHideBursts()
-			elseif force then
-				warn("[daily claim] manual claim result:", okClaim, res1, res2)
-				scheduleHideBursts()
-			end
-		end)
-		claiming = false
-		if not ok then warn("[daily claim] error:", err) end
-	end
-
-	local sessionConn: RBXScriptConnection? = nil
-	local forceConn: RBXScriptConnection? = nil
-	local hideAttrConn: RBXScriptConnection? = nil
-	local removingConn: RBXScriptConnection? = nil
-	local ancestryConn: RBXScriptConnection? = nil
-
-	local function cleanup()
-		if disposed then return end
-		disposed = true
-		if retryBindThread then pcall(function() task.cancel(retryBindThread) end) end
-		if updateConn then pcall(function() updateConn:Disconnect() end) end
-		if sessionConn then pcall(function() sessionConn:Disconnect() end) end
-		if forceConn then pcall(function() forceConn:Disconnect() end) end
-		if hideAttrConn then pcall(function() hideAttrConn:Disconnect() end) end
-		if removingConn then pcall(function() removingConn:Disconnect() end) end
-		if ancestryConn then pcall(function() ancestryConn:Disconnect() end) end
-	end
-
-	local function attachUpdateListener()
-		if not isSessionValid() then return end
-		local folder = getDailyFolder()
-		local updateEv = folder and folder:FindFirstChild("Update")
-		if not (updateEv and updateEv:IsA("RemoteEvent")) then
-			retryBindThread = task.delay(5, function()
-				if isSessionValid() then attachUpdateListener() end
-			end)
-			return
-		end
-
-		local getRewardsFn = folder and folder:FindFirstChild("GetRewards")
-		if getRewardsFn and getRewardsFn:IsA("RemoteFunction") then
-			pcall(function() getRewardsFn:InvokeServer() end)
-		end
-
-		if updateConn then pcall(function() updateConn:Disconnect() end) end
-		updateConn = updateEv.OnClientEvent:Connect(function(payload)
-			if not isSessionValid() then return end
-			task.spawn(function()
-				runClaim(false, payload)
-			end)
-		end)
-
-		task.spawn(function()
-			runClaim(false, nil)
-		end)
-	end
-
-	sessionConn = player:GetAttributeChangedSignal(attrSession):Connect(function()
-		if player:GetAttribute(attrSession) ~= bridgeSession then cleanup() end
-	end)
-
-	forceConn = player:GetAttributeChangedSignal(attrDailyClaimForceReq):Connect(function()
-		if not isSessionValid() then return end
-		local req = tonumber(player:GetAttribute(attrDailyClaimForceReq)) or 0
-		if req ~= lastForceSeen then
-			lastForceSeen = req
-			task.spawn(function() runClaim(true, nil) end)
-		end
-	end)
-
-	hideAttrConn = player:GetAttributeChangedSignal(attrDailyHideUntil):Connect(function()
-		if not isSessionValid() then return end
-		local hideUntil = tonumber(player:GetAttribute(attrDailyHideUntil)) or 0
-		if os.clock() < hideUntil then
-			scheduleHideBursts()
-		end
-	end)
-
-	removingConn = Players.PlayerRemoving:Connect(function(plr)
-		if plr == player then cleanup() end
-	end)
-
-	ancestryConn = player.AncestryChanged:Connect(function(_, parent)
-		if parent == nil then cleanup() end
-	end)
-
-	attachUpdateListener()
 end)
