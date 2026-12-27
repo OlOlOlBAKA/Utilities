@@ -1054,11 +1054,11 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			notifyRayfield("Biome Webhook", "Test request queued.", 3)
 		end,
 	})
-	
+
 	pcall(function() Rayfield:LoadConfiguration() end)
 
 	Rayfield:SetVisibility(false)
-	
+
 	local postLoadSpots, postLoadSelected = loadSpotsFile()
 	local finalSpots = normalizeSpotList(postLoadSpots)
 	if #finalSpots == 0 then
@@ -2191,6 +2191,7 @@ task.spawn(function()
 			end
 			if not openShopViaChoices(prompt) then return finishSell(false) end
 			local store, soldAny, noProgressStreak = FishingShopUI.Store, false, 0
+			local maxSellRetries = 3
 			waitUntilNoTimeout(function() return findFirstSelectableInSellGrid() ~= nil end, 0.1)
 			for _ = 1, config.maxSellRounds do
 				if not running() then break end
@@ -2199,7 +2200,16 @@ task.spawn(function()
 				if beforeCount <= 0 and not gridItem then break end
 				if gridItem then focusAndPress(gridItem); task.wait(0.35) end
 				local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
-				if not sellAllGui then break end
+				if not sellAllGui then
+					noProgressStreak += 1
+					if noProgressStreak >= maxSellRetries then
+						pcall(function() GuiService.SelectedObject = nil end)
+						openShopViaChoices(prompt)
+						task.wait(0.5)
+					end
+					if noProgressStreak >= (maxSellRetries * 2) then break end
+					continue
+				end
 				focusAndPress(sellAllGui)
 				local confirmShown = waitUntilNoTimeout(function()
 					local ok, tr = pcall(function() return tonumber(store.sellConfirmTransparency) or 1 end)
@@ -2214,15 +2224,27 @@ task.spawn(function()
 				if afterCount < beforeCount then
 					soldAny = true
 					noProgressStreak = 0
-				elseif not confirmShown then
-					focusAndPress(sellAllGui)
-					task.wait(0.8)
-					afterCount = getBagStats()
-					if afterCount < beforeCount then soldAny = true; noProgressStreak = 0 else noProgressStreak += 1 end
 				else
 					noProgressStreak += 1
+					pcall(function() GuiService.SelectedObject = nil end)
+					if not confirmShown then
+						focusAndPress(sellAllGui)
+						task.wait(0.8)
+						afterCount = getBagStats()
+						if afterCount < beforeCount then
+							soldAny = true
+							noProgressStreak = 0
+							continue
+						end
+					end
+					warn("[auto sell] retry after no bag decrease:", beforeCount, "->", afterCount, "| streak:", noProgressStreak, "| reason:", reason or "auto")
+					if noProgressStreak % maxSellRetries == 0 then
+						pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
+						task.wait(0.4)
+						openShopViaChoices(prompt)
+					end
 				end
-				if noProgressStreak >= 4 then break end
+				if noProgressStreak >= (maxSellRetries * 3) then break end
 			end
 			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
 			if closeBtn then focusAndPress(closeBtn) end
