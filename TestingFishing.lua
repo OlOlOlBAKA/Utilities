@@ -2191,7 +2191,7 @@ task.spawn(function()
 			end
 			if not openShopViaChoices(prompt) then return finishSell(false) end
 			local store, soldAny, noProgressStreak = FishingShopUI.Store, false, 0
-			local maxSellRetries = 3
+			local maxSellRetries = 5
 			waitUntilNoTimeout(function() return findFirstSelectableInSellGrid() ~= nil end, 0.1)
 			for _ = 1, config.maxSellRounds do
 				if not running() then break end
