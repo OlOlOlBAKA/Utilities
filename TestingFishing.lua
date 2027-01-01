@@ -909,7 +909,6 @@ local function trySendSessionStartedWebhook()
 	local jobId = tostring(game.JobId)
 	local fields = {
 		{ name = "Player", value = string.format("%s (@%s)", player.DisplayName, player.Name), inline = true },
-		{ name = "Job ID", value = jobId ~= "" and jobId or "Studio", inline = true },
 		{ name = "Auto Reconnect", value = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF", inline = true },
 		{ name = "Statistic Log", value = string.format("%s (Every %dm)",
 			isStatisticLogEnabled() and "ON" or "OFF",
