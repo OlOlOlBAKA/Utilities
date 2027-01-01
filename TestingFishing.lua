@@ -1671,10 +1671,34 @@ do
 			return false
 		end
 
+		local function stripRichText(raw: string): string
+			local s = tostring(raw or "")
+			s = s:gsub("<[^>]->", "")
+			s = s:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&amp;", "&"):gsub("&quot;", '"')
+			return s:match("^%s*(.-)%s*$") or ""
+		end
+
+		local function getCombinedMessageText(msg: TextChatMessage): string
+			local prefix = stripRichText(tostring(msg.PrefixText or ""))
+			local body = stripRichText(tostring(msg.Text or ""))
+			if prefix ~= "" and body ~= "" then
+				if body:sub(1, #prefix) == prefix then
+					return body
+				end
+				return prefix .. " " .. body
+			end
+			return body ~= "" and body or prefix
+		end
+
 		local function isPlayerChatMessage(msg: TextChatMessage, text: string): boolean
 			local trimmed = text:match("^%s*(.-)%s*$") or ""
-			if trimmed:match("^%[[^%]]+%]%s*:") then return true end
 			local low = trimmed:lower()
+
+			if low:match("^%[merchant%]%s*:") then
+				return false
+			end
+
+			if trimmed:match("^%[[^%]]+%]%s*:") then return true end
 			for _, plr in ipairs(Players:GetPlayers()) do
 				local u = plr.Name:lower():gsub("(%W)", "%%%1")
 				local d = plr.DisplayName:lower():gsub("(%W)", "%%%1")
@@ -1694,11 +1718,23 @@ do
 		end
 
 		local function matchMerchantMessage(text: string): string?
-			local low = text:lower()
+			local low = stripRichText(text):lower()
+			if low == "" then return nil end
 			if low:find("has found", 1, true) then return nil end
+			if low:match("^%[tip%]%s*:") or low:find("[tip]:", 1, true) then return nil end
+
+			-- ต้องมีคำว่า merchant ในข้อความก่อน
+			if not low:match("%f[%a]merchant%f[^%a]") then
+				return nil
+			end
+
 			for _, kw in ipairs(MERCHANT_KEYWORDS) do
-				if low:find(kw, 1, true) then
-					return kw:upper()
+				local cleanKw = tostring(kw):lower():gsub("^%s+", ""):gsub("%s+$", "")
+				if cleanKw ~= "" and cleanKw ~= "merchant" then
+					local escaped = cleanKw:gsub("(%W)", "%%%1")
+					if low:match("%f[%a]" .. escaped .. "%f[^%a]") then
+						return cleanKw:upper()
+					end
 				end
 			end
 			return nil
@@ -1724,17 +1760,20 @@ do
 			if player:GetAttribute(attrMerchantDetectEnabled) == false then return end
 			if not isAllowedMerchantChannel(msg) then return end
 
-			local text = tostring(msg.Text or "")
+			local text = getCombinedMessageText(msg)
 			if text == "" or isPlayerChatMessage(msg, text) then return end
 
 			local tag = matchMerchantMessage(text)
 			if not tag then return end
 
-			local key = tag .. "|" .. text
+			local cleanText = stripRichText(text)
+			if cleanText == "" then return end
+
+			local key = tag .. "|" .. cleanText
 			if not dedupeMerchant(key, 20) then return end
 
-			print("[merchant chat]", tag, "|", text)
-			postMerchantWebhook(tag, text)
+			print("[merchant chat]", tag, "|", cleanText)
+			postMerchantWebhook(tag, cleanText)
 		end)
 
 		while isAlive() do
