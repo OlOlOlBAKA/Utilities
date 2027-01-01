@@ -100,7 +100,8 @@ local attrWebhookRoleMapJson = "__FishBiomeRoleMapJson"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomePingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
-local attrStatsWebhookReq = "__FishStatsWebhookReq"
+local attrStatsLogEnabled = "__FishStatsLogEnabled"
+local attrStatsIntervalMin = "__FishStatsIntervalMinutes"
 local attrMerchantDetectEnabled = "__FishMerchantDetectEnabled"
 local attrMerchantPingJson = "__FishMerchantPingJson"
 local attrMerchantRoleMapJson = "__FishMerchantRoleMapJson"
@@ -647,8 +648,17 @@ local function getWebhookUrlTrimmed(): string
 	return tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
--- Stats Webhook: เฉพาะตั้งแต่ Session Started (รวมจำนวน Merchant ด้วย)
-local function postStatsWebhook(reasonLabel: string?)
+local function isStatisticLogEnabled(): boolean
+	return player:GetAttribute(attrStatsLogEnabled) ~= false
+end
+
+local function getStatisticIntervalMinutes(): number
+	return math.clamp(tonumber(player:GetAttribute(attrStatsIntervalMin)) or 15, 1, 1440)
+end
+
+-- Stats Webhook: เฉพาะตั้งแต่ Session Started (ส่งเฉพาะตอนครบ interval หรือตอนออกเกม)
+local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
+	if not isStatisticLogEnabled() then return end
 	local url = getWebhookUrlTrimmed()
 	if url == "" then return end
 	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -667,6 +677,7 @@ local function postStatsWebhook(reasonLabel: string?)
 		{ name = "Total Fish Caught", value = tostring(sessionStats.totalCaught), inline = true },
 		{ name = "Total Fish Failed Caught", value = tostring(sessionStats.totalFail), inline = true },
 		{ name = "Session Running Time", value = formatSessionTime(), inline = true },
+		{ name = "Auto Reconnect", value = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF", inline = true },
 	}
 	if psLink ~= "" then
 		table.insert(fields, { name = "Private Server", value = psLink, inline = false })
@@ -675,26 +686,33 @@ local function postStatsWebhook(reasonLabel: string?)
 	local body = HttpService:JSONEncode({
 		embeds = { {
 			title = "Session Statistics",
-			description = "> # " .. (reasonLabel or "Since Session Started"),
+			description = "> # " .. (reasonLabel or "Periodic Summary"),
 			color = 0x3498DB,
 			fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		} },
 	})
-	task.spawn(function()
+
+	local function sendNow()
 		local ok, res = httpPostJson(url, body)
 		if not ok then warn("[stats webhook] post failed:", res) end
-	end)
+	end
+
+	if blocking then
+		sendNow()
+	else
+		task.spawn(sendNow)
+	end
 end
 
 local function armHostQueueOnTeleport(enabledFlag: boolean)
 	local queueFn = getExecFn("queue_on_teleport") or getExecFn("queueteport")
 	if not queueFn then
-		warn("[auto execute] queue_on_teleport not available on host")
+		warn("[auto reconnect] queue_on_teleport not available on host")
 		return
 	end
 	if not enabledFlag then
-		print("[auto execute] OFF (host queue skipped)")
+		print("[auto reconnect] OFF (host queue skipped)")
 		return
 	end
 
@@ -712,26 +730,26 @@ local function armHostQueueOnTeleport(enabledFlag: boolean)
 		local okFetch, src = pcall(function() return game:HttpGet(%q, true) end)
 		if not okFetch or type(src) ~= "string" or src == "" then
 			lp:SetAttribute(guardAttr, "")
-			warn("[auto execute] HttpGet failed:", src)
+			warn("[auto reconnect] HttpGet failed:", src)
 			return
 		end
 		local fn, err = loadstring(src)
 		if type(fn) ~= "function" then
 			lp:SetAttribute(guardAttr, "")
-			warn("[auto execute] loadstring failed:", err)
+			warn("[auto reconnect] loadstring failed:", err)
 			return
 		end
 		task.spawn(function()
 			local okRun, runErr = pcall(fn)
-			if not okRun then warn("[auto execute] runtime error:", runErr) end
+			if not okRun then warn("[auto reconnect] runtime error:", runErr) end
 		end)
 	]==], AUTO_EXEC_URL)
 
 	local ok = pcall(queueFn, payload)
 	if ok then
-		print("[auto execute] ON (host queued for next teleport)")
+		print("[auto reconnect] ON (host queued for next teleport)")
 	else
-		warn("[auto execute] host queue_on_teleport failed")
+		warn("[auto reconnect] host queue_on_teleport failed")
 	end
 end
 
@@ -829,7 +847,6 @@ player:SetAttribute(attrScanZ, 0)
 player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
-player:SetAttribute(attrStatsWebhookReq, 0)
 player:SetAttribute(attrStatsSyncSeq, 0)
 player:SetAttribute(attrSellEventSeq, 0)
 player:SetAttribute(attrSellEventJson, "")
@@ -847,6 +864,8 @@ if player:GetAttribute(attrAutoExec) == nil then player:SetAttribute(attrAutoExe
 if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSell, false) end
 if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
 if player:GetAttribute(attrMerchantDetectEnabled) == nil then player:SetAttribute(attrMerchantDetectEnabled, true) end
+if player:GetAttribute(attrStatsLogEnabled) == nil then player:SetAttribute(attrStatsLogEnabled, true) end
+if tonumber(player:GetAttribute(attrStatsIntervalMin)) == nil then player:SetAttribute(attrStatsIntervalMin, 15) end
 
 syncStatsToAttributes()
 
@@ -891,18 +910,17 @@ local function trySendSessionStartedWebhook()
 	local fields = {
 		{ name = "Player", value = string.format("%s (@%s)", player.DisplayName, player.Name), inline = true },
 		{ name = "Job ID", value = jobId ~= "" and jobId or "Studio", inline = true },
-		{ name = "All-Time Stats", value = string.format("Caught: %d | Fail: %d", persistentStats.totalCaught, persistentStats.totalFail), inline = true },
-		{ name = "AutoFish / AutoSell / AutoExec", value = string.format("%s / %s / %s",
-			player:GetAttribute(attrEnabled) == true and "ON" or "OFF",
-			player:GetAttribute(attrAutoSell) == true and "ON" or "OFF",
-			player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
-		), inline = false },
+		{ name = "Auto Reconnect", value = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF", inline = true },
+		{ name = "Statistic Log", value = string.format("%s (Every %dm)",
+			isStatisticLogEnabled() and "ON" or "OFF",
+			getStatisticIntervalMinutes()
+		), inline = true },
 	}
 	if psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
 	local body = HttpService:JSONEncode({
 		embeds = { {
 			title = "Session Started",
-			description = "> # Macro Session Initialized",
+			description = "> # Session Initialized",
 			color = 0x2ECC71,
 			fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -930,7 +948,24 @@ task.spawn(function()
 	end
 end)
 
--- Sell Event Webhook Listener (รับจาก Actor ตอนเริ่มขายและขายเสร็จ)
+-- Periodic Statistic Log Loop (ส่งเฉพาะตาม Send Every (minute) เมื่อเปิด Enable Statistic Log)
+task.spawn(function()
+	local lastSentClock = os.clock()
+	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+		task.wait(5)
+		if not isStatisticLogEnabled() then
+			lastSentClock = os.clock()
+			continue
+		end
+		local intervalSec = getStatisticIntervalMinutes() * 60
+		if (os.clock() - lastSentClock) >= intervalSec then
+			lastSentClock = os.clock()
+			postStatsWebhook(string.format("Periodic Log (Every %dm)", getStatisticIntervalMinutes()), false)
+		end
+	end
+end)
+
+-- Sell Event Webhook Listener (รับจาก Actor ตอนเริ่มขายและขายเสร็จ — ไม่ยิง stats webhook)
 local lastSellEventSeqSeen = tonumber(player:GetAttribute(attrSellEventSeq)) or 0
 local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect(function()
 	if player:GetAttribute(attrSession) ~= bridgeSession then return end
@@ -1110,7 +1145,7 @@ local function refreshHomeStatus()
 	local selectedSpot = extractDropdownOption(player:GetAttribute(attrSelectedSpot))
 	local autoFishOn = player:GetAttribute(attrEnabled) == true and "ON" or "OFF"
 	local autoSellOn = player:GetAttribute(attrAutoSell) == true and "ON" or "OFF"
-	local autoExecOn = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
+	local autoReconnectOn = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
 	local statsText = string.format("Caught: %d | Fail: %d", persistentStats.totalCaught, persistentStats.totalFail)
 	local lastAct = tostring(player:GetAttribute(attrLastActivity) or "-")
 	local hasWebhook = getWebhookUrlTrimmed() ~= ""
@@ -1122,7 +1157,7 @@ local function refreshHomeStatus()
 	setLabelSafe(homeActivityLabel, "Activity Status: " .. activityText .. " (" .. lastAct .. ")")
 	setLabelSafe(homeBagLabel, "Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game"))
 	setLabelSafe(homeSpotLabel, "Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount))
-	setLabelSafe(homeFlagsLabel, string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn))
+	setLabelSafe(homeFlagsLabel, string.format("AutoFish: %s | AutoSell: %s | AutoReconnect: %s", autoFishOn, autoSellOn, autoReconnectOn))
 	setLabelSafe(homeStatsLabel, "All-Time: " .. statsText .. " | Uptime: " .. fmtElapsed())
 	setLabelSafe(homeWebhookLabel, string.format("Webhook: %s | PS: %s | Job: %s", hasWebhook and "OK" or "No", hasPsLink and "OK" or "No", jobShort ~= "" and jobShort or "Studio"))
 
@@ -1142,7 +1177,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local homeTab = rayfieldWindow:CreateTab("Home")
 	local statsTab = rayfieldWindow:CreateTab("Stats")
 	local mainTab = rayfieldWindow:CreateTab("Main")
-	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook")
+	local webhookTab = rayfieldWindow:CreateTab("Webhooks")
 	local miscTab = rayfieldWindow:CreateTab("Misc")
 
 	-- Home Tab
@@ -1150,7 +1185,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	homeActivityLabel = homeTab:CreateLabel("Activity Status: Fishing")
 	homeBagLabel = homeTab:CreateLabel("Bag / Limit: 0/0 | Cap: Game")
 	homeSpotLabel = homeTab:CreateLabel("Spot: Auto (Saved First) | Saved: 0")
-	homeFlagsLabel = homeTab:CreateLabel("AutoFish: ON | AutoSell: OFF | AutoExec: ON")
+	homeFlagsLabel = homeTab:CreateLabel("AutoFish: ON | AutoSell: OFF | AutoReconnect: ON")
 	homeStatsLabel = homeTab:CreateLabel("All-Time: Caught: 0 | Fail: 0 | Uptime: 0.00s")
 	homeWebhookLabel = homeTab:CreateLabel("Webhook: No | PS: No | Job: -")
 
@@ -1298,7 +1333,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateToggle({
-		Name = "Auto Execute",
+		Name = "Auto Reconnect",
 		CurrentValue = player:GetAttribute(attrAutoExec) ~= false,
 		Flag = "AutoExecEnabled",
 		Callback = function(val)
@@ -1311,11 +1346,11 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	miscTab:CreateButton({
-		Name = "Re-arm Auto Execute Queue Now",
+		Name = "Re-arm Auto Reconnect Queue Now",
 		Callback = function()
 			local enabled = player:GetAttribute(attrAutoExec) ~= false
 			armHostQueueOnTeleport(enabled)
-			notifyRayfield("Misc", enabled and "Queued AutoExec for next teleport." or "AutoExec is OFF.", 3)
+			notifyRayfield("Misc", enabled and "Queued Auto Reconnect for next teleport." or "Auto Reconnect is OFF.", 3)
 		end,
 	})
 
@@ -1353,6 +1388,30 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Callback = function(text)
 			local num = tonumber(text) or 3
 			player:SetAttribute(attrWebhookDebounce, math.clamp(num, 0, 60))
+		end,
+	})
+
+	webhookTab:CreateToggle({
+		Name = "Enable Statistic Log",
+		CurrentValue = player:GetAttribute(attrStatsLogEnabled) ~= false,
+		Flag = "EnableStatisticLog",
+		Callback = function(val)
+			player:SetAttribute(attrStatsLogEnabled, val == true)
+			refreshHomeStatus()
+		end,
+	})
+
+	webhookTab:CreateInput({
+		Name = "Send Every (minute)",
+		CurrentValue = tostring(tonumber(player:GetAttribute(attrStatsIntervalMin)) or 15),
+		PlaceholderText = "15",
+		RemoveTextAfterFocusLost = false,
+		Flag = "SendStatsEveryMinutes",
+		Callback = function(text)
+			local cleaned = tostring(text or ""):gsub("[^%d%.]", "")
+			local mins = math.clamp(tonumber(cleaned) or 15, 1, 1440)
+			player:SetAttribute(attrStatsIntervalMin, mins)
+			refreshHomeStatus()
 		end,
 	})
 
@@ -1434,14 +1493,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			end,
 		})
 	end
-
-	webhookTab:CreateButton({
-		Name = "Send Stats Webhook",
-		Callback = function()
-			postStatsWebhook("Manual Session Stats Request")
-			notifyRayfield("Biome Webhook", "Session stats webhook sent.", 3)
-		end,
-	})
 
 	webhookTab:CreateButton({
 		Name = "Send Test Webhook",
@@ -1575,7 +1626,6 @@ task.spawn(function()
 	local lastNotifiedBiome = nil
 	local glitchedLatched = false
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
-	local lastStatsReqSeen = tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0
 
 	local function buildMention(biomeName: string): (string, table)
 		local pMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
@@ -1691,15 +1741,6 @@ task.spawn(function()
 		end
 	end)
 
-	local statsReqConn = player:GetAttributeChangedSignal(attrStatsWebhookReq):Connect(function()
-		if player:GetAttribute(attrSession) ~= bridgeSession then return end
-		local req = tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0
-		if req ~= lastStatsReqSeen then
-			lastStatsReqSeen = req
-			postStatsWebhook("Post-Sell Session Summary")
-		end
-	end)
-
 	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
 		local okLoop, loopErr = pcall(function()
 			if player:GetAttribute(attrBiomeScanEnabled) ~= false then
@@ -1746,7 +1787,6 @@ task.spawn(function()
 	end
 
 	pcall(function() testWebhookConn:Disconnect() end)
-	pcall(function() statsReqConn:Disconnect() end)
 end)
 
 -- Standalone Merchant Detector + Counter
@@ -1904,15 +1944,23 @@ do
 	end)
 end
 
--- Branch B (Independent): Host VIM Bridge
+-- Branch B (Independent): Host VIM Bridge + Exit Stats Flush
 local hostVimInput = createVimReelInput()
 local lastPulseSeen = 0
 local bridgeStop = false
+local exitStatsSent = false
+
+local function sendExitStatsOnce()
+	if exitStatsSent then return end
+	exitStatsSent = true
+	flushRunningTime(true)
+	postStatsWebhook("Session Ended (Player Leaving)", true)
+end
 
 local playerRemovingConn = Players.PlayerRemoving:Connect(function(plr)
 	if plr == player then
 		bridgeStop = true
-		flushRunningTime(true)
+		sendExitStatsOnce()
 	end
 end)
 
@@ -1935,7 +1983,7 @@ task.spawn(function()
 		end
 		task.wait(0.015)
 	end
-	flushRunningTime(true)
+	sendExitStatsOnce()
 	pcall(function() playerRemovingConn:Disconnect() end)
 	pcall(function() queueSignalConn:Disconnect() end)
 	pcall(function() webhookUrlConn:Disconnect() end)
@@ -1948,7 +1996,7 @@ task.spawn(function()
 	print("[host vim] exited | sent:", sent)
 end)
 
--- Branch C (Independent): AutoFish Actor Worker (ส่ง Sell Event + Stats Sync)
+-- Branch C (Independent): AutoFish Actor Worker (ไม่ยิง stats webhook ตอนขายปลา)
 task.spawn(function()
 	local aStart = os.clock()
 	local actor, err = findActor("ClientHandlers")
@@ -2007,7 +2055,6 @@ task.spawn(function()
 		local attrStatsSyncSeq = "__FishStatsSyncSeq"
 		local attrSellEventSeq = "__FishSellEventSeq"
 		local attrSellEventJson = "__FishSellEventJson"
-		local attrStatsWebhookReq = "__FishStatsWebhookReq"
 		local sessionKey = "__OvernightAutoFish"
 		local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
@@ -2693,7 +2740,6 @@ task.spawn(function()
 			if finalOk or finalSold then
 				sellFailedStreak = 0
 				emitSellEvent("completed", reason or "auto", startCount, endCount, endCap)
-				player:SetAttribute(attrStatsWebhookReq, (tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0) + 1)
 			else
 				sellFailedStreak += 1
 				emitSellEvent("failed", reason or "auto", startCount, endCount, endCap)
