@@ -97,6 +97,8 @@ local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomePingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
 local attrMerchantDetectEnabled = "__FishMerchantDetectEnabled"
+local attrMerchantPingJson = "__FishMerchantPingJson"
+local attrMerchantRoleMapJson = "__FishMerchantRoleMapJson"
 local attrBiomeCurrent = "__FishCurrentBiome"
 local attrBiomeSeq = "__FishBiomeSeq"
 local attrBiomeScanEnabled = "__FishBiomeScanEnabled"
@@ -104,7 +106,6 @@ local attrBiomeScanInterval = "__FishBiomeScanInterval"
 local attrBagStatus = "__FishBagStatusText"
 local attrCatchStats = "__FishCatchStatsText"
 local attrLastActivity = "__FishLastActivityText"
-local sessionKey = "__OvernightAutoFish"
 
 local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
@@ -169,6 +170,7 @@ local BIOME_THUMBNAILS = {
 	["AURORA"] = buildBiomeImageUrl("Aurora.png"),
 }
 
+-- ตารางสีและ Thumbnail ของ Merchant (เพิ่ม merchant ใหม่ได้ง่ายๆ เหมือน BIOME_COLORS / BIOME_THUMBNAILS)
 local MERCHANT_DEFAULT_COLOR = 0xFFFFFF
 local MERCHANT_DEFAULT_THUMBNAIL = buildBiomeImageUrl("template.png")
 
@@ -188,6 +190,10 @@ local MERCHANT_KEYWORDS = {
 	"mari",
 	"jester",
 	"rin",
+}
+
+local MERCHANT_CHANNELS = {
+	["RBXGeneral"] = true,
 }
 
 local PING_MODES = { "Disable", "Role", "Everyone" }
@@ -233,6 +239,72 @@ local function normalizePingMode(raw: any): string
 		return "Role"
 	end
 	return "Disable"
+end
+
+local function getMerchantNamesUpper(): { string }
+	local out = {}
+	local seen = {}
+	for _, kw in ipairs(MERCHANT_KEYWORDS) do
+		local tag = tostring(kw):upper()
+		if tag ~= "" and not seen[tag] then
+			seen[tag] = true
+			table.insert(out, tag)
+		end
+	end
+	for k in pairs(MERCHANT_COLORS) do
+		local tag = tostring(k):upper()
+		if tag ~= "" and not seen[tag] then
+			seen[tag] = true
+			table.insert(out, tag)
+		end
+	end
+	return out
+end
+
+local function decodeMerchantPingMap(raw: any): { [string]: string }
+	local names = getMerchantNamesUpper()
+	local map = {}
+	for _, m in ipairs(names) do map[m] = "Disable" end
+	if type(raw) ~= "string" or raw == "" then return map end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+	if ok and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			local tag = tostring(k):upper()
+			if map[tag] ~= nil then map[tag] = normalizePingMode(v) end
+		end
+	end
+	return map
+end
+
+local function encodeMerchantPingMap(map: { [string]: string }): string
+	local names = getMerchantNamesUpper()
+	local clean = {}
+	for _, m in ipairs(names) do clean[m] = normalizePingMode(map[m]) end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
+	return ok and encoded or "{}"
+end
+
+local function decodeMerchantRoleMap(raw: any): { [string]: string }
+	local names = getMerchantNamesUpper()
+	local map = {}
+	for _, m in ipairs(names) do map[m] = "" end
+	if type(raw) ~= "string" or raw == "" then return map end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+	if ok and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			local tag = tostring(k):upper()
+			if map[tag] ~= nil then map[tag] = tostring(v or ""):gsub("%D", "") end
+		end
+	end
+	return map
+end
+
+local function encodeMerchantRoleMap(map: { [string]: string }): string
+	local names = getMerchantNamesUpper()
+	local clean = {}
+	for _, m in ipairs(names) do clean[m] = tostring(map[m] or ""):gsub("%D", "") end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
+	return ok and encoded or "{}"
 end
 
 type SavedSpotEntry = {
@@ -710,6 +782,8 @@ if type(player:GetAttribute(attrPrivateServerLink)) ~= "string" then player:SetA
 if type(player:GetAttribute(attrWebhookDebounce)) == nil then player:SetAttribute(attrWebhookDebounce, 3) end
 if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then player:SetAttribute(attrWebhookPingJson, encodePingMap({})) end
 if type(player:GetAttribute(attrWebhookRoleMapJson)) ~= "string" then player:SetAttribute(attrWebhookRoleMapJson, encodeRoleMap({})) end
+if type(player:GetAttribute(attrMerchantPingJson)) ~= "string" then player:SetAttribute(attrMerchantPingJson, encodeMerchantPingMap({})) end
+if type(player:GetAttribute(attrMerchantRoleMapJson)) ~= "string" then player:SetAttribute(attrMerchantRoleMapJson, encodeMerchantRoleMap({})) end
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
 
@@ -1074,6 +1148,41 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 			player:SetAttribute(attrMerchantDetectEnabled, val == true)
 		end,
 	})
+
+	local merchantPingMap = decodeMerchantPingMap(player:GetAttribute(attrMerchantPingJson))
+	local merchantRoleMap = decodeMerchantRoleMap(player:GetAttribute(attrMerchantRoleMapJson))
+
+	for _, merchantName in ipairs(getMerchantNamesUpper()) do
+		local safeKey = merchantName:gsub("%s+", "_")
+		local curMPing = normalizePingMode(merchantPingMap[merchantName])
+		local curMRole = tostring(merchantRoleMap[merchantName] or "")
+
+		webhookTab:CreateDropdown({
+			Name = merchantName .. " Ping",
+			Options = PING_MODES,
+			CurrentOption = { curMPing },
+			MultipleOptions = false,
+			Flag = "MerchantPing_" .. safeKey,
+			Callback = function(selected)
+				local chosen = extractDropdownOption(selected)
+				if chosen == AUTO_SPOT_LABEL then chosen = "Disable" end
+				merchantPingMap[merchantName] = normalizePingMode(chosen)
+				player:SetAttribute(attrMerchantPingJson, encodeMerchantPingMap(merchantPingMap))
+			end,
+		})
+
+		webhookTab:CreateInput({
+			Name = merchantName .. " Role ID",
+			CurrentValue = curMRole,
+			PlaceholderText = "Role ID for " .. merchantName,
+			RemoveTextAfterFocusLost = false,
+			Flag = "MerchantRole_" .. safeKey,
+			Callback = function(text)
+				merchantRoleMap[merchantName] = tostring(text or ""):gsub("%D", "")
+				player:SetAttribute(attrMerchantRoleMapJson, encodeMerchantRoleMap(merchantRoleMap))
+			end,
+		})
+	end
 
 	local pingMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
 	local roleMap = decodeRoleMap(player:GetAttribute(attrWebhookRoleMapJson))
@@ -1475,123 +1584,166 @@ task.spawn(function()
 	pcall(function() testWebhookConn:Disconnect() end)
 end)
 
--- Branch D (Independent): Merchant Detection (TextChatService)
-task.spawn(function()
-	local function isAlive(): boolean
-		return player.Parent ~= nil and player:GetAttribute(attrSession) == bridgeSession
-	end
+-- Standalone Merchant Detector (แยกอิสระจาก Biome และ Auto Fish, อ่าน RBXGeneral + รองรับ Ping เหมือน Biome)
+do
+	local merchantEnv = getEnv()
+	local merchantSessionId = HttpService:GenerateGUID(false)
+	merchantEnv.__MerchantDetectorSession = merchantSessionId
+	player:SetAttribute("__MerchantDetectorSession", merchantSessionId)
 
-	local function getMerchantColor(tag: string): number
-		return MERCHANT_COLORS[tag] or MERCHANT_DEFAULT_COLOR
-	end
-
-	local function getMerchantThumbnail(tag: string): string
-		local raw = tostring(MERCHANT_THUMBNAILS[tag] or MERCHANT_DEFAULT_THUMBNAIL or "")
-		return raw:gsub("^%s+", ""):gsub("%s+$", "")
-	end
-
-	local function postMerchantWebhook(tag: string, text: string)
-		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		if url == "" then return end
-
-		local fields = {
-			{ name = "Merchant", value = tag, inline = true },
-			{ name = "Session Time", value = formatSessionTime(), inline = true },
-		}
-		local ps = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		if ps ~= "" then
-			table.insert(fields, { name = "Private Server", value = ps, inline = false })
+	task.spawn(function()
+		local function isAlive(): boolean
+			return player.Parent ~= nil
+				and merchantEnv.__MerchantDetectorSession == merchantSessionId
+				and player:GetAttribute("__MerchantDetectorSession") == merchantSessionId
 		end
 
-		local embed = {
-			title = "Merchant Detected",
-			description = "> # " .. tag .. "\n" .. text,
-			color = getMerchantColor(tag),
-			fields = fields,
-			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
-		}
-		local thumbUrl = getMerchantThumbnail(tag)
-		if thumbUrl ~= "" then
-			embed.thumbnail = { url = thumbUrl }
+		local function getMerchantColor(tag: string): number
+			return MERCHANT_COLORS[tag] or MERCHANT_DEFAULT_COLOR
 		end
 
-		local body = HttpService:JSONEncode({
-			embeds = { embed },
-		})
+		local function getMerchantThumbnail(tag: string): string
+			local raw = tostring(MERCHANT_THUMBNAILS[tag] or MERCHANT_DEFAULT_THUMBNAIL or "")
+			return raw:gsub("^%s+", ""):gsub("%s+$", "")
+		end
 
-		task.spawn(function()
-			local ok, res = httpPostJson(url, body)
-			if not ok then
-				warn("[merchant webhook] post failed:", res)
+		local function buildMerchantMention(tag: string): (string, table)
+			local pMap = decodeMerchantPingMap(player:GetAttribute(attrMerchantPingJson))
+			local rMap = decodeMerchantRoleMap(player:GetAttribute(attrMerchantRoleMapJson))
+			local mode = normalizePingMode(pMap[tag])
+			local roleId = tostring(rMap[tag] or ""):gsub("%D", "")
+			if mode == "Everyone" then
+				return "@everyone", { parse = { "everyone" } }
 			end
+			if mode == "Role" and roleId ~= "" then
+				return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } }
+			end
+			return "", { parse = {} }
+		end
+
+		local function postMerchantWebhook(tag: string, text: string)
+			local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if url == "" then return end
+
+			local mentionContent, allowedMentions = buildMerchantMention(tag)
+			local fields = {
+				{ name = "Merchant", value = tag, inline = true },
+				{ name = "Session Time", value = formatSessionTime(), inline = true },
+			}
+			local ps = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			if ps ~= "" then
+				table.insert(fields, { name = "Private Server", value = ps, inline = false })
+			end
+
+			local embed = {
+				title = "Merchant Detected",
+				description = "> # " .. tag .. "\n" .. text,
+				color = getMerchantColor(tag),
+				fields = fields,
+				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+			}
+			local thumbUrl = getMerchantThumbnail(tag)
+			if thumbUrl ~= "" then
+				embed.thumbnail = { url = thumbUrl }
+			end
+
+			local body = HttpService:JSONEncode({
+				content = mentionContent,
+				embeds = { embed },
+				allowed_mentions = allowedMentions,
+			})
+
+			task.spawn(function()
+				local ok, res = httpPostJson(url, body)
+				if not ok then
+					warn("[merchant webhook] post failed:", res)
+				end
+			end)
+		end
+
+		local function isAllowedMerchantChannel(msg: TextChatMessage): boolean
+			local ch = msg.TextChannel
+			if not ch then return true end
+			local chName = tostring(ch.Name or "")
+			if MERCHANT_CHANNELS[chName] then return true end
+			-- เผื่อบางเซิร์ฟเวอร์ใช้ชื่อ RBXGeneral แบบมี prefix/suffix
+			if chName:find("RBXGeneral", 1, true) then return true end
+			return false
+		end
+
+		local function isPlayerChatMessage(msg: TextChatMessage, text: string): boolean
+			local trimmed = text:match("^%s*(.-)%s*$") or ""
+			if trimmed:match("^%[[^%]]+%]%s*:") then return true end
+			local low = trimmed:lower()
+			for _, plr in ipairs(Players:GetPlayers()) do
+				local u = plr.Name:lower():gsub("(%W)", "%%%1")
+				local d = plr.DisplayName:lower():gsub("(%W)", "%%%1")
+				if low:match("^" .. u .. "%s*:") or low:match("^" .. d .. "%s*:") then
+					return true
+				end
+			end
+			if msg.TextSource ~= nil then
+				local srcUserId = tonumber(msg.TextSource.UserId) or 0
+				for _, plr in ipairs(Players:GetPlayers()) do
+					if plr.UserId == srcUserId and srcUserId > 0 then
+						return true
+					end
+				end
+			end
+			return false
+		end
+
+		local function matchMerchantMessage(text: string): string?
+			local low = text:lower()
+			if low:find("has found", 1, true) then return nil end
+			for _, kw in ipairs(MERCHANT_KEYWORDS) do
+				if low:find(kw, 1, true) then
+					return kw:upper()
+				end
+			end
+			return nil
+		end
+
+		local seenMerchant = {}
+		local lastSweep = os.clock()
+
+		local function dedupeMerchant(key: string, ttl: number): boolean
+			local now = os.clock()
+			if now - lastSweep > 60 then
+				lastSweep = now
+				table.clear(seenMerchant)
+			end
+			local prev = seenMerchant[key]
+			if prev and (now - prev) < ttl then return false end
+			seenMerchant[key] = now
+			return true
+		end
+
+		local merchantConn = TextChatService.MessageReceived:Connect(function(msg)
+			if not isAlive() then return end
+			if player:GetAttribute(attrMerchantDetectEnabled) == false then return end
+			if not isAllowedMerchantChannel(msg) then return end
+
+			local text = tostring(msg.Text or "")
+			if text == "" or isPlayerChatMessage(msg, text) then return end
+
+			local tag = matchMerchantMessage(text)
+			if not tag then return end
+
+			local key = tag .. "|" .. text
+			if not dedupeMerchant(key, 20) then return end
+
+			print("[merchant chat]", tag, "|", text)
+			postMerchantWebhook(tag, text)
 		end)
-	end
 
-	local function isPlayerChatMessage(msg: TextChatMessage, text: string): boolean
-		if msg.TextSource ~= nil then return true end
-		local trimmed = text:match("^%s*(.-)%s*$") or ""
-		if trimmed:match("^%[[^%]]+%]%s*:") then return true end
-		local low = trimmed:lower()
-		for _, plr in ipairs(Players:GetPlayers()) do
-			local u = plr.Name:lower():gsub("(%W)", "%%%1")
-			local d = plr.DisplayName:lower():gsub("(%W)", "%%%1")
-			if low:match("^" .. u .. "%s*:") or low:match("^" .. d .. "%s*:") then
-				return true
-			end
+		while isAlive() do
+			task.wait(1)
 		end
-		return false
-	end
 
-	local function matchMerchantMessage(text: string): string?
-		local low = text:lower()
-		if low:find("has found", 1, true) then return nil end
-		for _, kw in ipairs(MERCHANT_KEYWORDS) do
-			if low:find(kw, 1, true) then
-				return kw:upper()
-			end
-		end
-		return nil
-	end
-
-	local seenMerchant = {}
-	local lastSweep = os.clock()
-
-	local function dedupeMerchant(key: string, ttl: number): boolean
-		local now = os.clock()
-		if now - lastSweep > 60 then
-			lastSweep = now
-			table.clear(seenMerchant)
-		end
-		local prev = seenMerchant[key]
-		if prev and (now - prev) < ttl then return false end
-		seenMerchant[key] = now
-		return true
-	end
-
-	local merchantConn = TextChatService.MessageReceived:Connect(function(msg)
-		if not isAlive() then return end
-		if player:GetAttribute(attrMerchantDetectEnabled) == false then return end
-		if (msg.TextChannel and msg.TextChannel.Name or "") ~= "Server Message" then return end
-
-		local text = tostring(msg.Text or "")
-		if text == "" or isPlayerChatMessage(msg, text) then return end
-
-		local tag = matchMerchantMessage(text)
-		if not tag then return end
-
-		local key = tag .. "|" .. text
-		if not dedupeMerchant(key, 20) then return end
-
-		print("[merchant chat]", tag, "|", text)
-		postMerchantWebhook(tag, text)
+		pcall(function() merchantConn:Disconnect() end)
 	end)
-
-	while isAlive() do
-		task.wait(1)
-	end
-
-	pcall(function() merchantConn:Disconnect() end)
-end)
+end
 
 -- Branch B (Independent): Host VIM Bridge
 local hostVimInput = createVimReelInput()
