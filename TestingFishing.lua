@@ -1162,11 +1162,16 @@ task.spawn(function()
 		local playerGui = player:FindFirstChildOfClass("PlayerGui")
 		if not playerGui then return nil end
 
+		local searchRoot: Instance = playerGui:FindFirstChild("MainInterface") or playerGui
+
 		if cachedContainer and (not cachedContainer.Parent or countDirectTextLabels(cachedContainer) < 2) then
 			cachedContainer = nil
 		end
 		if not cachedContainer then
-			cachedContainer = findBiomeContainer(playerGui, 0)
+			cachedContainer = findBiomeContainer(searchRoot, 0)
+			if not cachedContainer and searchRoot ~= playerGui then
+				cachedContainer = findBiomeContainer(playerGui, 0)
+			end
 		end
 		if not cachedContainer then return nil end
 
@@ -1301,7 +1306,6 @@ task.spawn(function()
 					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
 				end
 			elseif tr.kind == "merged" then
-				-- Ended always comes before Started in a combined post
 				if tr.prev ~= "NORMAL" then
 					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
 				end
@@ -1374,7 +1378,7 @@ task.spawn(function()
 						lastBiomeState = nextCurr
 
 						if nextCurr == "GLITCHED" and glitchedLatched then
-							-- Already notified for this GLITCHED run; wait until biome changes away
+							-- Already notified for this GLITCHED run
 						else
 							local trKind = (nextCurr ~= nextPrev) and "merged" or "single"
 							if nextCurr == "GLITCHED" then
@@ -1537,7 +1541,8 @@ task.spawn(function()
 			autoExecuteEnabled = player:GetAttribute(attrAutoExec) ~= false,
 			autoSellEnabled = player:GetAttribute(attrAutoSell) == true,
 			bagMaxLimit = math.max(0, math.floor(tonumber(player:GetAttribute(attrBagMaxLimit)) or 0)),
-			failSafeFullSell = true, sellCooldown = 5, sellArriveDistance = 6,
+			failSafeFullSell = true, sellCooldown = 5, sellRetryCooldown = 3, sellArriveDistance = 6,
+			cutsceneMaxWait = 25, sellStepTimeout = 8, maxSellAttempts = 3,
 			sellAllButtonNames = { "Sell All", "SellAllButton", "SellAll" },
 			confirmButtonNames = { "Sell", "Confirm", "Yes", "Accept", "Ok" },
 			closeButtonNames = { "Close", "Exit", "X" }, sellStepDelay = 0.30, maxSellRounds = 100,
@@ -1597,7 +1602,7 @@ task.spawn(function()
 		end
 		syncQueueOnTeleport()
 
-		local isSelling, lastSellAttempt = false, 0
+		local isSelling, lastSellAttempt, sellFailedStreak = false, 0, 0
 		local connections, cleanups = {}, {}
 
 		local function isEnabled() return player:GetAttribute(attrEnabled) ~= false end
@@ -1630,6 +1635,45 @@ task.spawn(function()
 			local req = tonumber(player:GetAttribute(attrForceSellReq)) or 0
 			if req ~= lastForceSellSeen then lastForceSellSeen = req; forceSellPending = true end
 		end))
+
+		-- Cutscene / UI visibility guard (e.g. aura cutscene hiding MainInterface frames)
+		local function isAuraCutsceneHidden(): boolean
+			local pGui = player:FindFirstChildOfClass("PlayerGui")
+			if not pGui then return false end
+			local mainInterface = pGui:FindFirstChild("MainInterface")
+			if not mainInterface then return false end
+			if mainInterface:IsA("ScreenGui") and mainInterface.Enabled == false then
+				return true
+			end
+			for _, name in ipairs({ "All", "Main", "HUD", "Frames", "MainFrame" }) do
+				local f = mainInterface:FindFirstChild(name)
+				if f and f:IsA("GuiObject") and f.Visible == false then
+					return true
+				end
+			end
+			return false
+		end
+
+		local function waitForCutsceneAndUiReady(maxWaitSec: number?): boolean
+			local cap = tonumber(maxWaitSec) or config.cutsceneMaxWait
+			local start = os.clock()
+			local wasHidden = false
+			while running() and isAuraCutsceneHidden() do
+				if not wasHidden then
+					wasHidden = true
+					player:SetAttribute(attrLastActivity, "Waiting Cutscene")
+				end
+				if (os.clock() - start) >= cap then
+					warn("[auto sell] cutscene wait timeout, continuing with recovery")
+					return false
+				end
+				task.wait(0.25)
+			end
+			if wasHidden then
+				task.wait(0.4)
+			end
+			return true
+		end
 
 		local function waitChildNoTimeout(parent: Instance?, childName: string)
 			if not parent then return nil end
@@ -1911,6 +1955,15 @@ task.spawn(function()
 			return navPressed
 		end
 
+		local function waitUntilTimeout(callback, rate, timeoutSec: number?)
+			local deadline = os.clock() + (timeoutSec or config.sellStepTimeout)
+			repeat
+				if callback() then return true end
+				task.wait(rate or 0.05)
+			until (not running()) or (os.clock() >= deadline)
+			return callback()
+		end
+
 		local function waitUntilNoTimeout(callback, rate)
 			repeat if callback() then return true end; task.wait(rate or 0.05) until not running()
 			return callback()
@@ -2129,45 +2182,59 @@ task.spawn(function()
 			return findButtonByNameOrText(config.confirmButtonNames)
 		end
 
+		local function isShopOpen(): boolean
+			if not FishingShopUI or not FishingShopUI.Window then return false end
+			local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
+			return ok and vis
+		end
+
 		local function openShopViaChoices(prompt: ProximityPrompt?): boolean
 			if not FishingShopUI or not FishingShopUI.Window then return false end
-			if FishingShopUI.Window.Visible == true then pcall(function() FishingShopUI.Store.IsBuyPage = false end); return true end
-			if prompt and prompt:IsA("ProximityPrompt") then
-				pcall(function()
-					if type(fireproximityprompt) == "function" then fireproximityprompt(prompt)
-					else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
-				end)
+			waitForCutsceneAndUiReady(config.cutsceneMaxWait)
+			if isShopOpen() then
+				pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
+				return true
 			end
+
 			for attempt = 1, 3 do
-				local deadline = os.clock() + 5
-				while running() and os.clock() < deadline do
-					if findSellFishChoice() ~= nil then break end
-					task.wait(0.05)
-				end
-				local choiceBtn = findSellFishChoice()
-				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
-					focusAndPress(choiceBtn)
-				elseif prompt and prompt:IsA("ProximityPrompt") and attempt < 3 then
+				if not running() then return false end
+				player:SetAttribute(attrLastActivity, "Selling:OpenShop#" .. tostring(attempt))
+				waitForCutsceneAndUiReady(config.cutsceneMaxWait)
+
+				if prompt and prompt:IsA("ProximityPrompt") then
 					pcall(function()
 						if type(fireproximityprompt) == "function" then fireproximityprompt(prompt)
 						else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
 					end)
 				end
-				local opened = waitUntilNoTimeout(function()
-					local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
-					return ok and vis
-				end, 0.1)
-				if opened then pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end); return true end
+
+				waitUntilTimeout(function() return findSellFishChoice() ~= nil or isShopOpen() end, 0.08, 4)
+				if isShopOpen() then
+					pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
+					return true
+				end
+
+				local choiceBtn = findSellFishChoice()
+				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
+					focusAndPress(choiceBtn)
+				end
+
+				local opened = waitUntilTimeout(isShopOpen, 0.1, 4)
+				if opened then
+					pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
+					return true
+				end
 			end
-			warn("[auto fish] shop didn't open (check Sell Fish TextButton / prompt)")
+			warn("[auto sell] shop didn't open (check Sell Fish TextButton / prompt)")
 			return false
 		end
 
 		local function shouldAutoSell(ignoreCooldown: boolean?)
 			if forceSellPending then forceSellPending = false; return true, "force_sell" end
 			syncConfigFromBridge()
-			if not ignoreCooldown and (os.clock() - lastSellAttempt < config.sellCooldown) then return false, nil end
 			local count, gameCap = getBagStats()
+			local cooldown = (sellFailedStreak > 0) and config.sellRetryCooldown or config.sellCooldown
+			if not ignoreCooldown and (os.clock() - lastSellAttempt < cooldown) then return false, nil end
 			if config.failSafeFullSell and gameCap > 0 and count >= gameCap then return true, "fail_safe_full" end
 			if not config.autoSellEnabled then return false, nil end
 			local limit = getEffectiveLimit(gameCap)
@@ -2175,81 +2242,195 @@ task.spawn(function()
 			return false, nil
 		end
 
+		local function closeShopSafely()
+			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
+			if closeBtn then focusAndPress(closeBtn) end
+			pcall(function() GuiService.SelectedObject = nil end)
+			pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
+		end
+
+		local function runSellAttempt(reason: string?, attemptIdx: number): (boolean, boolean)
+			-- returns: completedCleanly, soldAny
+			local step = "init"
+			local soldAny = false
+
+			local okExec, errExec = pcall(function()
+				step = "cutscene_check"
+				waitForCutsceneAndUiReady(config.cutsceneMaxWait)
+
+				step = "walk"
+				player:SetAttribute(attrLastActivity, "Selling:Walk#" .. tostring(attemptIdx))
+				local _, _, root = getCharacter()
+				local prompt, shopPos, arriveRadius = findShopPromptAndPos()
+				if shopPos and (root.Position - shopPos).Magnitude > arriveRadius then
+					local okWalk = pathCtrl.walkTo(shopPos, math.max(2.5, arriveRadius - 1), function() return not running() end)
+					_, _, root = getCharacter()
+					if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then
+						error("walk_failed")
+					end
+				end
+
+				step = "open_shop"
+				if not openShopViaChoices(prompt) then
+					error("open_shop_failed")
+				end
+
+				local store = FishingShopUI.Store
+				local noProgressStreak = 0
+				local maxSellRetries = 5
+				waitUntilTimeout(function() return findFirstSelectableInSellGrid() ~= nil or not isShopOpen() end, 0.1, 4)
+
+				for round = 1, config.maxSellRounds do
+					if not running() then break end
+
+					if isAuraCutsceneHidden() then
+						step = "cutscene_mid_sell"
+						player:SetAttribute(attrLastActivity, "Selling:CutsceneWait")
+						waitForCutsceneAndUiReady(config.cutsceneMaxWait)
+					end
+
+					if not isShopOpen() then
+						step = "reopen_shop"
+						if not openShopViaChoices(prompt) then
+							noProgressStreak += 1
+							if noProgressStreak >= maxSellRetries then break end
+							continue
+						end
+					end
+
+					local beforeCount = getBagStats()
+					local gridItem = findFirstSelectableInSellGrid()
+					if beforeCount <= 0 and not gridItem then
+						break
+					end
+
+					step = "select_item"
+					player:SetAttribute(attrLastActivity, string.format("Selling:Round%d", round))
+					if gridItem then
+						focusAndPress(gridItem)
+						task.wait(0.35)
+					end
+
+					step = "sell_all"
+					local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
+					if not sellAllGui then
+						noProgressStreak += 1
+						if noProgressStreak >= maxSellRetries then
+							pcall(function() GuiService.SelectedObject = nil end)
+							closeShopSafely()
+							openShopViaChoices(prompt)
+							task.wait(0.5)
+						end
+						if noProgressStreak >= (maxSellRetries * 2) then break end
+						continue
+					end
+
+					focusAndPress(sellAllGui)
+
+					step = "confirm"
+					local confirmShown = waitUntilTimeout(function()
+						local ok, tr = pcall(function() return tonumber(store and store.sellConfirmTransparency) or 1 end)
+						return ok and tr < 1
+					end, 0.08, 2.5)
+					if confirmShown then
+						local yesBtn = findConfirmYesButton()
+						if yesBtn then focusAndPress(yesBtn) end
+					end
+
+					step = "verify_bag"
+					local decreased = waitUntilTimeout(function()
+						local curCount = getBagStats()
+						return curCount < beforeCount
+					end, 0.15, 2.5)
+
+					if decreased then
+						soldAny = true
+						noProgressStreak = 0
+					else
+						noProgressStreak += 1
+						pcall(function() GuiService.SelectedObject = nil end)
+						if not confirmShown then
+							focusAndPress(sellAllGui)
+							local retryDecreased = waitUntilTimeout(function()
+								local curCount = getBagStats()
+								return curCount < beforeCount
+							end, 0.15, 2.0)
+							if retryDecreased then
+								soldAny = true
+								noProgressStreak = 0
+								continue
+							end
+						end
+						warn("[auto sell] retry after no bag decrease:", beforeCount, "->", getBagStats(), "| step:", step, "| streak:", noProgressStreak, "| reason:", reason or "auto")
+						if noProgressStreak % maxSellRetries == 0 then
+							closeShopSafely()
+							task.wait(0.4)
+							openShopViaChoices(prompt)
+						end
+					end
+
+					if noProgressStreak >= (maxSellRetries * 3) then
+						break
+					end
+				end
+
+				step = "close"
+				closeShopSafely()
+			end)
+
+			if not okExec then
+				warn("[auto sell] attempt", attemptIdx, "failed at step:", step, "| err:", errExec, "| reason:", reason or "auto")
+				closeShopSafely()
+				return false, soldAny
+			end
+
+			local remainCount, remainCap = getBagStats()
+			local limit = getEffectiveLimit(remainCap)
+			local stillOverLimit = (remainCap > 0 and remainCount >= remainCap) or (limit > 0 and remainCount >= limit)
+			if stillOverLimit and not soldAny then
+				return false, false
+			end
+			return true, soldAny
+		end
+
 		local function runSellAllCycle(reason: string?)
 			if not running() then return false end
 			dismissResultIfStuck()
 			local snap = FishAdapter.read(FishUI)
 			if snap.isFishing or snap.isMinigameMode or snap.isResultMode then return false end
-			setSellingState(true); lastSellAttempt = os.clock(); pathCtrl.stop()
-			local function finishSell(result: boolean) setSellingState(false); getBagStats(); return result end
-			local _, _, root = getCharacter()
-			local prompt, shopPos, arriveRadius = findShopPromptAndPos()
-			if shopPos and (root.Position - shopPos).Magnitude > arriveRadius then
-				local okWalk = pathCtrl.walkTo(shopPos, math.max(2.5, arriveRadius - 1), function() return not running() end)
-				_, _, root = getCharacter()
-				if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then return finishSell(false) end
-			end
-			if not openShopViaChoices(prompt) then return finishSell(false) end
-			local store, soldAny, noProgressStreak = FishingShopUI.Store, false, 0
-			local maxSellRetries = 5
-			waitUntilNoTimeout(function() return findFirstSelectableInSellGrid() ~= nil end, 0.1)
-			for _ = 1, config.maxSellRounds do
+
+			setSellingState(true)
+			lastSellAttempt = os.clock()
+			pathCtrl.stop()
+
+			local finalSold = false
+			local finalOk = false
+
+			for attempt = 1, config.maxSellAttempts do
 				if not running() then break end
-				local beforeCount = getBagStats()
-				local gridItem = findFirstSelectableInSellGrid()
-				if beforeCount <= 0 and not gridItem then break end
-				if gridItem then focusAndPress(gridItem); task.wait(0.35) end
-				local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
-				if not sellAllGui then
-					noProgressStreak += 1
-					if noProgressStreak >= maxSellRetries then
-						pcall(function() GuiService.SelectedObject = nil end)
-						openShopViaChoices(prompt)
-						task.wait(0.5)
-					end
-					if noProgressStreak >= (maxSellRetries * 2) then break end
-					continue
+				local okAttempt, soldAttempt = runSellAttempt(reason, attempt)
+				if soldAttempt then finalSold = true end
+				if okAttempt then
+					finalOk = true
+					break
 				end
-				focusAndPress(sellAllGui)
-				local confirmShown = waitUntilNoTimeout(function()
-					local ok, tr = pcall(function() return tonumber(store.sellConfirmTransparency) or 1 end)
-					return ok and tr < 1
-				end, 0.08)
-				if confirmShown then
-					local yesBtn = findConfirmYesButton()
-					if yesBtn then focusAndPress(yesBtn) end
+				if attempt < config.maxSellAttempts then
+					player:SetAttribute(attrLastActivity, "Selling:Retry#" .. tostring(attempt + 1))
+					task.wait(1.0)
 				end
-				task.wait(1.0)
-				local afterCount = getBagStats()
-				if afterCount < beforeCount then
-					soldAny = true
-					noProgressStreak = 0
-				else
-					noProgressStreak += 1
-					pcall(function() GuiService.SelectedObject = nil end)
-					if not confirmShown then
-						focusAndPress(sellAllGui)
-						task.wait(0.8)
-						afterCount = getBagStats()
-						if afterCount < beforeCount then
-							soldAny = true
-							noProgressStreak = 0
-							continue
-						end
-					end
-					warn("[auto sell] retry after no bag decrease:", beforeCount, "->", afterCount, "| streak:", noProgressStreak, "| reason:", reason or "auto")
-					if noProgressStreak % maxSellRetries == 0 then
-						pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
-						task.wait(0.4)
-						openShopViaChoices(prompt)
-					end
-				end
-				if noProgressStreak >= (maxSellRetries * 3) then break end
 			end
-			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
-			if closeBtn then focusAndPress(closeBtn) end
-			pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
-			return finishSell(soldAny)
+
+			closeShopSafely()
+			setSellingState(false)
+			getBagStats()
+
+			if finalOk or finalSold then
+				sellFailedStreak = 0
+			else
+				sellFailedStreak += 1
+				warn("[auto sell] cycle incomplete, backoff streak:", sellFailedStreak, "| reason:", reason or "auto")
+			end
+			return finalSold or finalOk
 		end
 
 		local spotBlacklist = {}
