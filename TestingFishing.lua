@@ -673,7 +673,7 @@ local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
 		{ name = "Permanent Biomes", value = string.format("%d (%s)", sPermBiomes, formatCountLines(PERMANENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
 		{ name = "Event Biomes (Aurora)", value = string.format("%d (%s)", sEventBiomes, formatCountLines(EVENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
 		{ name = "Total Merchants (Session)", value = tostring(sTotalMerchants), inline = true },
-		{ name = "Merchants Breakdown", value = formatCountLines(MERCHANT_LIST, sessionStats.merchantCounts, "None"), inline = true },
+		{ name = "Merchants Found", value = formatCountLines(MERCHANT_LIST, sessionStats.merchantCounts, "None"), inline = true },
 		{ name = "Total Fish Caught", value = tostring(sessionStats.totalCaught), inline = true },
 		{ name = "Total Fish Failed Caught", value = tostring(sessionStats.totalFail), inline = true },
 		{ name = "Session Running Time", value = formatSessionTime(), inline = true },
@@ -685,8 +685,8 @@ local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
 
 	local body = HttpService:JSONEncode({
 		embeds = { {
-			title = "Session Statistics",
-			description = "> # " .. (reasonLabel or "Periodic Summary"),
+			title = "",
+			description = "> # " .. (reasonLabel or "Stats Log"),
 			color = 0x3498DB,
 			fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -959,7 +959,7 @@ task.spawn(function()
 		local intervalSec = getStatisticIntervalMinutes() * 60
 		if (os.clock() - lastSentClock) >= intervalSec then
 			lastSentClock = os.clock()
-			postStatsWebhook(string.format("Periodic Log (Every %dm)", getStatisticIntervalMinutes()), false)
+			postStatsWebhook(string.format("Statistic Log (Every %dm)", getStatisticIntervalMinutes()), false)
 		end
 	end
 end)
