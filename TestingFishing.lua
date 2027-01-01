@@ -1644,35 +1644,41 @@ task.spawn(function()
 	end
 
 	local function buildEmbed(kind: string, prevBiome: string, currBiome: string)
-		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		local title = getDiscordTimestampTag()
-		if title == "" then title = os.date("!%A, %B %d, %Y at %I:%M %p UTC") end
+	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local title = getDiscordTimestampTag()
+	if title == "" then title = os.date("!%A, %B %d, %Y at %I:%M %p UTC") end
 
-		local description, color, thumbBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome
-		local includePrivateServer = false
-		if kind == "spawn" then
-			description = string.format("> # Biome Started - %s", currBiome)
-			color = BIOME_COLORS[currBiome] or 0x57F287
-			thumbBiome = currBiome
-			includePrivateServer = true
-		elseif kind == "ended" then
-			description = string.format("> # Biome Ended - %s", prevBiome)
-			color = BIOME_COLORS[prevBiome] or 0xED4245
-			thumbBiome = prevBiome
-			includePrivateServer = false
-		else
-			description = string.format("> # Biome Webhook Test - %s", currBiome)
-			color = BIOME_COLORS[currBiome] or 0x5865F2
-			thumbBiome = currBiome
-			includePrivateServer = true
-		end
+	local description, color, thumbBiome, countBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome, currBiome
+	local includePrivateServer = false
+	if kind == "spawn" then
+		description = string.format("> # Biome Started - %s", currBiome)
+		color = BIOME_COLORS[currBiome] or 0x57F287
+		thumbBiome = currBiome
+		countBiome = currBiome
+		includePrivateServer = true
+	elseif kind == "ended" then
+		description = string.format("> # Biome Ended - %s", prevBiome)
+		color = BIOME_COLORS[prevBiome] or 0xED4245
+		thumbBiome = prevBiome
+		countBiome = prevBiome
+		includePrivateServer = false
+	else
+		description = string.format("> # Biome Webhook Test - %s", currBiome)
+		color = BIOME_COLORS[currBiome] or 0x5865F2
+		thumbBiome = currBiome
+		countBiome = currBiome
+		includePrivateServer = true
+	end
 
-		local fields = {
-			{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
-			{ name = "Session Time", value = formatSessionTime(), inline = true },
-			{ name = "Seen Count (All-Time)", value = tostring(persistentStats.biomeCounts[currBiome] or 0), inline = true },
-		}
-		if includePrivateServer and psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
+	local sCount = sessionStats.biomeCounts[countBiome] or 0
+	local aCount = persistentStats.biomeCounts[countBiome] or 0
+
+	local fields = {
+		{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
+		{ name = "Session Time", value = formatSessionTime(), inline = true },
+		{ name = "Seen Count (Session / All-Time)", value = string.format("%d / %d (%s)", sCount, aCount, countBiome), inline = true },
+	}
+	if includePrivateServer and psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
 
 		local embed = {
 			title = title,
