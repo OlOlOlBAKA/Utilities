@@ -28,15 +28,19 @@ local scriptStartClock = os.clock()
 local function fmtElapsed(sinceClock: number?): string
 	return string.format("%.2fs", math.max(0, os.clock() - (sinceClock or scriptStartClock)))
 end
-local function formatSessionTime(): string
-	local elapsed = math.max(0, os.clock() - scriptStartClock)
+local function formatDuration(totalSec: number): string
+	local elapsed = math.max(0, math.floor(tonumber(totalSec) or 0))
 	local hours = math.floor(elapsed / 3600)
 	local mins = math.floor((elapsed % 3600) / 60)
-	local secs = math.floor(elapsed % 60)
+	local secs = elapsed % 60
 	if hours > 0 then
-		return string.format("%dh %02dm %02ds (%.1fs)", hours, mins, secs, elapsed)
+		return string.format("%dh %02dm %02ds", hours, mins, secs)
 	end
-	return string.format("%dm %02ds (%.1fs)", mins, secs, elapsed)
+	return string.format("%dm %02ds", mins, secs)
+end
+local function formatSessionTime(): string
+	local elapsed = math.max(0, os.clock() - scriptStartClock)
+	return string.format("%s (%.1fs)", formatDuration(elapsed), elapsed)
 end
 local function logLoadElapsed(label: string, sinceClock: number?)
 	print(string.format("[load timing] %s ready at +%s", label, fmtElapsed(sinceClock)))
@@ -96,6 +100,7 @@ local attrWebhookRoleMapJson = "__FishBiomeRoleMapJson"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomePingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
+local attrStatsWebhookReq = "__FishStatsWebhookReq"
 local attrMerchantDetectEnabled = "__FishMerchantDetectEnabled"
 local attrMerchantPingJson = "__FishMerchantPingJson"
 local attrMerchantRoleMapJson = "__FishMerchantRoleMapJson"
@@ -107,6 +112,16 @@ local attrBagStatus = "__FishBagStatusText"
 local attrCatchStats = "__FishCatchStatsText"
 local attrLastActivity = "__FishLastActivityText"
 
+-- Stats & Sell bridge attributes
+local attrTotalCaught = "__FishTotalCaught"
+local attrTotalFail = "__FishTotalFail"
+local attrBiomeCountsJson = "__FishBiomeCountsJson"
+local attrStatsSyncSeq = "__FishStatsSyncSeq"
+local attrSellEventSeq = "__FishSellEventSeq"
+local attrSellEventJson = "__FishSellEventJson"
+local attrMerchantEventSeq = "__FishMerchantEventSeq"
+local attrMerchantEventTag = "__FishMerchantEventTag"
+
 local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
 local BIOME_LIST = {
@@ -114,6 +129,20 @@ local BIOME_LIST = {
 	"LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
 	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST", "AURORA",
 }
+
+local EVENT_BIOMES = {
+	["AURORA"] = true,
+}
+
+local PERMANENT_BIOME_LIST = {}
+local EVENT_BIOME_LIST = {}
+for _, b in ipairs(BIOME_LIST) do
+	if EVENT_BIOMES[b] then
+		table.insert(EVENT_BIOME_LIST, b)
+	else
+		table.insert(PERMANENT_BIOME_LIST, b)
+	end
+end
 
 local KNOWN_BIOMES = {}
 for _, name in ipairs(BIOME_LIST) do
@@ -170,7 +199,6 @@ local BIOME_THUMBNAILS = {
 	["AURORA"] = buildBiomeImageUrl("Aurora.png"),
 }
 
--- ตารางสีและ Thumbnail ของ Merchant (เพิ่ม merchant ใหม่ได้ง่ายๆ เหมือน BIOME_COLORS / BIOME_THUMBNAILS)
 local MERCHANT_DEFAULT_COLOR = 0xFFFFFF
 local MERCHANT_DEFAULT_THUMBNAIL = buildBiomeImageUrl("template.png")
 
@@ -199,25 +227,17 @@ local MERCHANT_CHANNELS = {
 local PING_MODES = { "Disable", "Role", "Everyone" }
 
 local function normalizeBiomeName(raw: any): string?
-	if type(raw) ~= "string" then
-		return nil
-	end
+	if type(raw) ~= "string" then return nil end
 	local s = raw:gsub("^%s+", ""):gsub("%s+$", "")
-	if s == "" then
-		return nil
-	end
+	if s == "" then return nil end
 	local hadBrackets = (s:match("^%[%[.-%]%]$") ~= nil) or (s:match("^%[.-%]$") ~= nil)
 	s = s:gsub("^%[%s*", ""):gsub("%s*%]$", "")
 	s = s:upper():gsub("%s+", " ")
-	if s == "" then
-		return nil
-	end
+	if s == "" then return nil end
 	if s:find("ERRORWHILERETRIEVINGTIME", 1, true) or s:find("RETRIEVING", 1, true) or s == "DAY" or s == "NIGHT" or s:match("^V%d+%.%d+") then
 		return nil
 	end
-	if KNOWN_BIOMES[s] then
-		return s
-	end
+	if KNOWN_BIOMES[s] then return s end
 	if s:match("^%[?%s*%x+%-%x+%-%x+%-%x+%-%x+%s*%]?$") or s:match("^%x+%-%x+%-%x+%-%x+%-%x+$") then
 		return "GLITCHED"
 	end
@@ -232,39 +252,29 @@ end
 
 local function normalizePingMode(raw: any): string
 	local low = tostring(raw or "Disable"):lower()
-	if low == "everyone" then
-		return "Everyone"
-	end
-	if low == "role" then
-		return "Role"
-	end
+	if low == "everyone" then return "Everyone" end
+	if low == "role" then return "Role" end
 	return "Disable"
 end
 
 local function getMerchantNamesUpper(): { string }
-	local out = {}
-	local seen = {}
+	local out, seen = {}, {}
 	for _, kw in ipairs(MERCHANT_KEYWORDS) do
 		local tag = tostring(kw):upper()
-		if tag ~= "" and not seen[tag] then
-			seen[tag] = true
-			table.insert(out, tag)
-		end
+		if tag ~= "" and not seen[tag] then seen[tag] = true; table.insert(out, tag) end
 	end
 	for k in pairs(MERCHANT_COLORS) do
 		local tag = tostring(k):upper()
-		if tag ~= "" and not seen[tag] then
-			seen[tag] = true
-			table.insert(out, tag)
-		end
+		if tag ~= "" and not seen[tag] then seen[tag] = true; table.insert(out, tag) end
 	end
 	return out
 end
 
+local MERCHANT_LIST = getMerchantNamesUpper()
+
 local function decodeMerchantPingMap(raw: any): { [string]: string }
-	local names = getMerchantNamesUpper()
 	local map = {}
-	for _, m in ipairs(names) do map[m] = "Disable" end
+	for _, m in ipairs(MERCHANT_LIST) do map[m] = "Disable" end
 	if type(raw) ~= "string" or raw == "" then return map end
 	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if ok and type(decoded) == "table" then
@@ -277,17 +287,15 @@ local function decodeMerchantPingMap(raw: any): { [string]: string }
 end
 
 local function encodeMerchantPingMap(map: { [string]: string }): string
-	local names = getMerchantNamesUpper()
 	local clean = {}
-	for _, m in ipairs(names) do clean[m] = normalizePingMode(map[m]) end
+	for _, m in ipairs(MERCHANT_LIST) do clean[m] = normalizePingMode(map[m]) end
 	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
 	return ok and encoded or "{}"
 end
 
 local function decodeMerchantRoleMap(raw: any): { [string]: string }
-	local names = getMerchantNamesUpper()
 	local map = {}
-	for _, m in ipairs(names) do map[m] = "" end
+	for _, m in ipairs(MERCHANT_LIST) do map[m] = "" end
 	if type(raw) ~= "string" or raw == "" then return map end
 	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if ok and type(decoded) == "table" then
@@ -300,25 +308,17 @@ local function decodeMerchantRoleMap(raw: any): { [string]: string }
 end
 
 local function encodeMerchantRoleMap(map: { [string]: string }): string
-	local names = getMerchantNamesUpper()
 	local clean = {}
-	for _, m in ipairs(names) do clean[m] = tostring(map[m] or ""):gsub("%D", "") end
+	for _, m in ipairs(MERCHANT_LIST) do clean[m] = tostring(map[m] or ""):gsub("%D", "") end
 	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
 	return ok and encoded or "{}"
 end
 
-type SavedSpotEntry = {
-	key: string,
-	x: number,
-	y: number,
-	z: number,
-}
+type SavedSpotEntry = { key: string, x: number, y: number, z: number }
 
 local function roundCoord(n: any): number?
 	local num = tonumber(n)
-	if not num or num ~= num or num == math.huge or num == -math.huge then
-		return nil
-	end
+	if not num or num ~= num or num == math.huge or num == -math.huge then return nil end
 	return math.floor(num * 100 + 0.5) / 100
 end
 
@@ -332,114 +332,67 @@ end
 
 local function extractDropdownOption(selected: any): string
 	local item = selected
-	if type(item) == "table" then
-		item = item[1] or item.Value or item.Option or item.Title or item.Name or item.Text
-	end
-	if type(item) == "table" then
-		item = item.Title or item.Name or item.Value or item.Option or item.Text
-	end
-	if type(item) ~= "string" then
-		return AUTO_SPOT_LABEL
-	end
+	if type(item) == "table" then item = item[1] or item.Value or item.Option or item.Title or item.Name or item.Text end
+	if type(item) == "table" then item = item.Title or item.Name or item.Value or item.Option or item.Text end
+	if type(item) ~= "string" then return AUTO_SPOT_LABEL end
 	local trimmed = item:gsub("^%s+", ""):gsub("%s+$", "")
-	if trimmed == "" or isTableRefString(trimmed) then
-		return AUTO_SPOT_LABEL
-	end
+	if trimmed == "" or isTableRefString(trimmed) then return AUTO_SPOT_LABEL end
 	return trimmed
 end
 
 local function parsePosKey(raw: any): (number?, number?, number?)
-	if type(raw) ~= "string" or isTableRefString(raw) then
-		return nil, nil, nil
-	end
+	if type(raw) ~= "string" or isTableRefString(raw) then return nil, nil, nil end
 	local sx, sy, sz = raw:match("^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
-	if not sx or not sy or not sz then
-		return nil, nil, nil
-	end
+	if not sx or not sy or not sz then return nil, nil, nil end
 	local x, y, z = roundCoord(sx), roundCoord(sy), roundCoord(sz)
-	if not x or not y or not z then
-		return nil, nil, nil
-	end
+	if not x or not y or not z then return nil, nil, nil end
 	return x, y, z
 end
 
 local function normalizeSpotList(rawList: any): { SavedSpotEntry }
-	if type(rawList) ~= "table" then
-		return {}
-	end
+	if type(rawList) ~= "table" then return {} end
 	local out: { SavedSpotEntry } = {}
 	for _, item in ipairs(rawList) do
 		local x, y, z = nil, nil, nil
-		if type(item) == "string" then
-			x, y, z = parsePosKey(item)
+		if type(item) == "string" then x, y, z = parsePosKey(item)
 		elseif type(item) == "table" then
-			x = roundCoord(item.x)
-			y = roundCoord(item.y)
-			z = roundCoord(item.z)
-			if not x or not y or not z then
-				x, y, z = parsePosKey(item.key)
-			end
+			x, y, z = roundCoord(item.x), roundCoord(item.y), roundCoord(item.z)
+			if not x or not y or not z then x, y, z = parsePosKey(item.key) end
 		end
 		if x and y and z then
 			local pos = Vector3.new(x, y, z)
 			local merged = false
 			for _, existing in ipairs(out) do
-				if (Vector3.new(existing.x, existing.y, existing.z) - pos).Magnitude <= 4 then
-					merged = true
-					break
-				end
+				if (Vector3.new(existing.x, existing.y, existing.z) - pos).Magnitude <= 4 then merged = true; break end
 			end
-			if not merged then
-				table.insert(out, {
-					key = makePosKey(x, y, z),
-					x = x,
-					y = y,
-					z = z,
-				})
-			end
+			if not merged then table.insert(out, { key = makePosKey(x, y, z), x = x, y = y, z = z }) end
 		end
 	end
 	return out
 end
 
 local function decodeSpotList(raw: any): { SavedSpotEntry }
-	if type(raw) ~= "string" or raw == "" then
-		return {}
-	end
-	local ok, decoded = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not ok or type(decoded) ~= "table" then
-		return {}
-	end
+	if type(raw) ~= "string" or raw == "" then return {} end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not ok or type(decoded) ~= "table" then return {} end
 	return normalizeSpotList(decoded)
 end
 
 local function encodeSpotList(list: { SavedSpotEntry }): string
 	local clean = normalizeSpotList(list)
-	local ok, encoded = pcall(function()
-		return HttpService:JSONEncode(clean)
-	end)
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
 	return ok and encoded or "[]"
 end
 
 local function decodePingMap(raw: any): { [string]: string }
 	local map = {}
-	for _, b in ipairs(BIOME_LIST) do
-		map[b] = "Disable"
-	end
-	if type(raw) ~= "string" or raw == "" then
-		return map
-	end
-	local ok, decoded = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
+	for _, b in ipairs(BIOME_LIST) do map[b] = "Disable" end
+	if type(raw) ~= "string" or raw == "" then return map end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if ok and type(decoded) == "table" then
 		for k, v in pairs(decoded) do
 			local normKey = normalizeBiomeName(k)
-			if normKey and KNOWN_BIOMES[normKey] then
-				map[normKey] = normalizePingMode(v)
-			end
+			if normKey and KNOWN_BIOMES[normKey] then map[normKey] = normalizePingMode(v) end
 		end
 	end
 	return map
@@ -447,32 +400,20 @@ end
 
 local function encodePingMap(map: { [string]: string }): string
 	local clean = {}
-	for _, b in ipairs(BIOME_LIST) do
-		clean[b] = normalizePingMode(map[b])
-	end
-	local ok, encoded = pcall(function()
-		return HttpService:JSONEncode(clean)
-	end)
+	for _, b in ipairs(BIOME_LIST) do clean[b] = normalizePingMode(map[b]) end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
 	return ok and encoded or "{}"
 end
 
 local function decodeRoleMap(raw: any): { [string]: string }
 	local map = {}
-	for _, b in ipairs(BIOME_LIST) do
-		map[b] = ""
-	end
-	if type(raw) ~= "string" or raw == "" then
-		return map
-	end
-	local ok, decoded = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
+	for _, b in ipairs(BIOME_LIST) do map[b] = "" end
+	if type(raw) ~= "string" or raw == "" then return map end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
 	if ok and type(decoded) == "table" then
 		for k, v in pairs(decoded) do
 			local normKey = normalizeBiomeName(k)
-			if normKey and KNOWN_BIOMES[normKey] then
-				map[normKey] = tostring(v or ""):gsub("%D", "")
-			end
+			if normKey and KNOWN_BIOMES[normKey] then map[normKey] = tostring(v or ""):gsub("%D", "") end
 		end
 	end
 	return map
@@ -480,12 +421,8 @@ end
 
 local function encodeRoleMap(map: { [string]: string }): string
 	local clean = {}
-	for _, b in ipairs(BIOME_LIST) do
-		clean[b] = tostring(map[b] or ""):gsub("%D", "")
-	end
-	local ok, encoded = pcall(function()
-		return HttpService:JSONEncode(clean)
-	end)
+	for _, b in ipairs(BIOME_LIST) do clean[b] = tostring(map[b] or ""):gsub("%D", "") end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(clean) end)
 	return ok and encoded or "{}"
 end
 
@@ -493,57 +430,199 @@ local function getPersistentStoreFolder(): string
 	return "AutoFishConfig"
 end
 
+local function ensureStoreFolder()
+	local makeFn = getExecFn("makefolder")
+	local isFolderFn = getExecFn("isfolder")
+	if makeFn and not (isFolderFn and isFolderFn(getPersistentStoreFolder())) then
+		pcall(makeFn, getPersistentStoreFolder())
+	end
+end
+
 local function saveSpotsFile(list: { SavedSpotEntry }, selectedKey: string)
 	local writeFn = getExecFn("writefile")
-	if not writeFn then
-		return
-	end
+	if not writeFn then return end
 	pcall(function()
-		local makeFn = getExecFn("makefolder")
-		local isFolderFn = getExecFn("isfolder")
-		if makeFn and not (isFolderFn and isFolderFn(getPersistentStoreFolder())) then
-			makeFn(getPersistentStoreFolder())
-		end
-		local cleanList = normalizeSpotList(list)
-		local cleanSelected = extractDropdownOption(selectedKey)
+		ensureStoreFolder()
 		writeFn(getPersistentStoreFolder() .. "/SavedSpots.json", HttpService:JSONEncode({
-			spots = cleanList,
-			selected = cleanSelected,
+			spots = normalizeSpotList(list),
+			selected = extractDropdownOption(selectedKey),
 		}))
 	end)
 end
 
 local function loadSpotsFile(): ({ SavedSpotEntry }, string?)
-	local readFn = getExecFn("readfile")
-	local isFileFn = getExecFn("isfile")
-	if not readFn or not isFileFn then
-		return {}, nil
-	end
+	local readFn, isFileFn = getExecFn("readfile"), getExecFn("isfile")
+	if not readFn or not isFileFn then return {}, nil end
 	local path = getPersistentStoreFolder() .. "/SavedSpots.json"
-	if not isFileFn(path) then
-		return {}, nil
-	end
+	if not isFileFn(path) then return {}, nil end
 	local ok, raw = pcall(readFn, path)
-	if not ok or type(raw) ~= "string" or raw == "" then
-		return {}, nil
-	end
-	local okDec, data = pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okDec or type(data) ~= "table" then
-		return {}, nil
-	end
+	if not ok or type(raw) ~= "string" or raw == "" then return {}, nil end
+	local okDec, data = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDec or type(data) ~= "table" then return {}, nil end
 	local list = normalizeSpotList(data.spots or {})
 	local selected = (type(data.selected) == "string" and data.selected ~= "" and not isTableRefString(data.selected)) and data.selected or nil
 	if selected and selected ~= AUTO_SPOT_LABEL then
 		local px, py, pz = parsePosKey(selected)
-		if px and py and pz then
-			selected = makePosKey(px, py, pz)
-		else
-			selected = nil
-		end
+		selected = (px and py and pz) and makePosKey(px, py, pz) or nil
 	end
 	return list, selected
+end
+
+-- Counts helpers
+local function normalizeBiomeCounts(raw: any): { [string]: number }
+	local out = {}
+	for _, b in ipairs(BIOME_LIST) do out[b] = 0 end
+	if type(raw) == "table" then
+		for k, v in pairs(raw) do
+			local norm = normalizeBiomeName(k)
+			if norm and KNOWN_BIOMES[norm] then
+				out[norm] = math.max(0, math.floor(tonumber(v) or 0))
+			end
+		end
+	end
+	return out
+end
+
+local function normalizeMerchantCounts(raw: any): { [string]: number }
+	local out = {}
+	for _, m in ipairs(MERCHANT_LIST) do out[m] = 0 end
+	if type(raw) == "table" then
+		for k, v in pairs(raw) do
+			local tag = tostring(k or ""):upper()
+			if out[tag] ~= nil then
+				out[tag] = math.max(0, math.floor(tonumber(v) or 0))
+			end
+		end
+	end
+	return out
+end
+
+local function sumBiomeCounts(counts: { [string]: number }, filterList: { string }?): number
+	local list = filterList or BIOME_LIST
+	local total = 0
+	for _, b in ipairs(list) do
+		total += math.max(0, math.floor(tonumber(counts[b]) or 0))
+	end
+	return total
+end
+
+local function sumMerchantCounts(counts: { [string]: number }): number
+	local total = 0
+	for _, m in ipairs(MERCHANT_LIST) do
+		total += math.max(0, math.floor(tonumber(counts[m]) or 0))
+	end
+	return total
+end
+
+local function formatCountLines(names: { string }, counts: { [string]: number }, emptyText: string): string
+	local lines = {}
+	for _, name in ipairs(names) do
+		local c = math.max(0, math.floor(tonumber(counts[name]) or 0))
+		if c > 0 then
+			table.insert(lines, string.format("%s: %d", name, c))
+		end
+	end
+	if #lines == 0 then
+		return emptyText
+	end
+	return table.concat(lines, ", ")
+end
+
+-- All-Time Persistent Stats (Save ข้ามเซสชัน/ออกเกม)
+local function loadPersistentStats()
+	local stats = {
+		totalCaught = 0,
+		totalFail = 0,
+		totalRunningSec = 0,
+		biomeCounts = normalizeBiomeCounts(nil),
+		merchantCounts = normalizeMerchantCounts(nil),
+	}
+	local readFn, isFileFn = getExecFn("readfile"), getExecFn("isfile")
+	if readFn and isFileFn then
+		local path = getPersistentStoreFolder() .. "/Stats.json"
+		if isFileFn(path) then
+			local ok, raw = pcall(readFn, path)
+			if ok and type(raw) == "string" and raw ~= "" then
+				local okDec, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+				if okDec and type(dec) == "table" then
+					stats.totalCaught = math.max(0, math.floor(tonumber(dec.totalCaught) or 0))
+					stats.totalFail = math.max(0, math.floor(tonumber(dec.totalFail) or 0))
+					stats.totalRunningSec = math.max(0, math.floor(tonumber(dec.totalRunningSec) or 0))
+					stats.biomeCounts = normalizeBiomeCounts(dec.biomeCounts)
+					stats.merchantCounts = normalizeMerchantCounts(dec.merchantCounts)
+				end
+			end
+		end
+	end
+	return stats
+end
+
+local function savePersistentStats(stats)
+	local writeFn = getExecFn("writefile")
+	if not writeFn then return end
+	pcall(function()
+		ensureStoreFolder()
+		writeFn(getPersistentStoreFolder() .. "/Stats.json", HttpService:JSONEncode({
+			totalCaught = math.max(0, math.floor(tonumber(stats.totalCaught) or 0)),
+			totalFail = math.max(0, math.floor(tonumber(stats.totalFail) or 0)),
+			totalRunningSec = math.max(0, math.floor(tonumber(stats.totalRunningSec) or 0)),
+			biomeCounts = normalizeBiomeCounts(stats.biomeCounts),
+			merchantCounts = normalizeMerchantCounts(stats.merchantCounts),
+		}))
+	end)
+end
+
+local persistentStats = loadPersistentStats()
+local lastSavedRunningClock = os.clock()
+
+local function flushRunningTime(forceSave: boolean?)
+	local now = os.clock()
+	local delta = math.max(0, now - lastSavedRunningClock)
+	if delta >= 1 then
+		lastSavedRunningClock = now
+		persistentStats.totalRunningSec += math.floor(delta)
+		if forceSave then
+			savePersistentStats(persistentStats)
+		end
+	elseif forceSave then
+		savePersistentStats(persistentStats)
+	end
+end
+
+local function getAllTimeRunningSec(): number
+	local liveDelta = math.max(0, os.clock() - lastSavedRunningClock)
+	return persistentStats.totalRunningSec + math.floor(liveDelta)
+end
+
+-- Session-Only Stats (นับเฉพาะตั้งแต่ Session Started)
+local sessionStats = {
+	totalCaught = 0,
+	totalFail = 0,
+	biomeCounts = normalizeBiomeCounts(nil),
+	merchantCounts = normalizeMerchantCounts(nil),
+}
+
+local function syncStatsToAttributes()
+	player:SetAttribute(attrTotalCaught, persistentStats.totalCaught)
+	player:SetAttribute(attrTotalFail, persistentStats.totalFail)
+	player:SetAttribute(attrBiomeCountsJson, HttpService:JSONEncode(persistentStats.biomeCounts))
+end
+
+local function recordBiomeEncounter(biomeName: string)
+	local norm = normalizeBiomeName(biomeName)
+	if not norm or not KNOWN_BIOMES[norm] then return end
+	persistentStats.biomeCounts[norm] = (persistentStats.biomeCounts[norm] or 0) + 1
+	sessionStats.biomeCounts[norm] = (sessionStats.biomeCounts[norm] or 0) + 1
+	flushRunningTime(true)
+	syncStatsToAttributes()
+end
+
+local function recordMerchantEncounter(tag: string)
+	local upper = tostring(tag or ""):upper()
+	if sessionStats.merchantCounts[upper] == nil then return end
+	persistentStats.merchantCounts[upper] = (persistentStats.merchantCounts[upper] or 0) + 1
+	sessionStats.merchantCounts[upper] = (sessionStats.merchantCounts[upper] or 0) + 1
+	flushRunningTime(true)
 end
 
 local function httpPostJson(url: string, body: string)
@@ -561,6 +640,50 @@ local function httpPostJson(url: string, body: string)
 	end
 	return pcall(function()
 		HttpService:PostAsync(url, body, Enum.HttpContentType.ApplicationJson)
+	end)
+end
+
+local function getWebhookUrlTrimmed(): string
+	return tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+-- Stats Webhook: เฉพาะตั้งแต่ Session Started (รวมจำนวน Merchant ด้วย)
+local function postStatsWebhook(reasonLabel: string?)
+	local url = getWebhookUrlTrimmed()
+	if url == "" then return end
+	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+
+	local sTotalBiomes = sumBiomeCounts(sessionStats.biomeCounts)
+	local sPermBiomes = sumBiomeCounts(sessionStats.biomeCounts, PERMANENT_BIOME_LIST)
+	local sEventBiomes = sumBiomeCounts(sessionStats.biomeCounts, EVENT_BIOME_LIST)
+	local sTotalMerchants = sumMerchantCounts(sessionStats.merchantCounts)
+
+	local fields = {
+		{ name = "Total Biomes (Session)", value = tostring(sTotalBiomes), inline = true },
+		{ name = "Permanent Biomes", value = string.format("%d (%s)", sPermBiomes, formatCountLines(PERMANENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
+		{ name = "Event Biomes (Aurora)", value = string.format("%d (%s)", sEventBiomes, formatCountLines(EVENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
+		{ name = "Total Merchants (Session)", value = tostring(sTotalMerchants), inline = true },
+		{ name = "Merchants Breakdown", value = formatCountLines(MERCHANT_LIST, sessionStats.merchantCounts, "None"), inline = true },
+		{ name = "Total Fish Caught", value = tostring(sessionStats.totalCaught), inline = true },
+		{ name = "Total Fish Failed Caught", value = tostring(sessionStats.totalFail), inline = true },
+		{ name = "Session Running Time", value = formatSessionTime(), inline = true },
+	}
+	if psLink ~= "" then
+		table.insert(fields, { name = "Private Server", value = psLink, inline = false })
+	end
+
+	local body = HttpService:JSONEncode({
+		embeds = { {
+			title = "Session Statistics",
+			description = "> # " .. (reasonLabel or "Since Session Started"),
+			color = 0x3498DB,
+			fields = fields,
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		} },
+	})
+	task.spawn(function()
+		local ok, res = httpPostJson(url, body)
+		if not ok then warn("[stats webhook] post failed:", res) end
 	end)
 end
 
@@ -613,16 +736,13 @@ local function armHostQueueOnTeleport(enabledFlag: boolean)
 end
 
 local function getVim()
-	local ok, vim = pcall(function()
-		return game:GetService("VirtualInputManager")
-	end)
+	local ok, vim = pcall(function() return game:GetService("VirtualInputManager") end)
 	return (ok and vim) and vim or nil
 end
 
 local function createVimReelInput()
 	local vim = getVim()
 	print("[host vim]", vim ~= nil)
-
 	return function(holdSec: number?, customX: number?, customY: number?)
 		if not vim then return false end
 		local cam = workspace.CurrentCamera
@@ -632,14 +752,9 @@ local function createVimReelInput()
 		local x = (type(customX) == "number" and customX >= 0) and math.clamp(math.floor(customX), 0, maxX) or maxX
 		local y = (type(customY) == "number" and customY >= 0) and math.clamp(math.floor(customY), 0, maxY) or maxY
 		local hold = math.clamp(holdSec or 0.035, 0.02, 0.08)
-
-		local okDown = pcall(function()
-			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1)
-		end)
+		local okDown = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1) end)
 		task.wait(hold)
-		local okUp = pcall(function()
-			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1)
-		end)
+		local okUp = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1) end)
 		return okDown and okUp
 	end
 end
@@ -649,45 +764,28 @@ local function getActorsList()
 		local fn = getExecFn(fnName)
 		if fn then
 			local ok, list = pcall(fn)
-			if ok and type(list) == "table" then
-				return list
-			end
+			if ok and type(list) == "table" then return list end
 		end
 	end
 	return {}
 end
 
 local function readActorName(entry: any): string
-	if typeof(entry) == "Instance" then
-		return tostring(entry.Name or "")
-	end
+	if typeof(entry) == "Instance" then return tostring(entry.Name or "") end
 	if type(entry) == "table" then
-		if typeof(entry.Actor) == "Instance" then
-			return tostring(entry.Actor.Name or "")
-		end
-		if type(entry.Name) == "string" then
-			return entry.Name
-		end
+		if typeof(entry.Actor) == "Instance" then return tostring(entry.Actor.Name or "") end
+		if type(entry.Name) == "string" then return entry.Name end
 	end
 	for _, fnName in ipairs({ "GetActor", "get_actor", "GetInstance", "ToInstance" }) do
 		local ok, obj = pcall(function()
 			local m = entry[fnName]
-			if type(m) == "function" then
-				return m(entry)
-			end
+			if type(m) == "function" then return m(entry) end
 			return nil
 		end)
-		if ok and typeof(obj) == "Instance" then
-			return tostring(obj.Name or "")
-		end
+		if ok and typeof(obj) == "Instance" then return tostring(obj.Name or "") end
 	end
-	local okName, nameVal = pcall(function()
-		return entry.Name
-	end)
-	if okName and type(nameVal) == "string" then
-		return nameVal
-	end
-	return ""
+	local okName, nameVal = pcall(function() return entry.Name end)
+	return (okName and type(nameVal) == "string") and nameVal or ""
 end
 
 local function findActor(name: string)
@@ -695,29 +793,18 @@ local function findActor(name: string)
 	local targetLow = string.lower(name)
 	for _, entry in ipairs(list) do
 		local n = readActorName(entry)
-		if n == name or string.lower(n) == targetLow then
-			return entry
-		end
+		if n == name or string.lower(n) == targetLow then return entry end
 	end
-	if #list == 1 then
-		return list[1]
-	end
+	if #list == 1 then return list[1] end
 	return nil, name .. " actor not found (count=" .. tostring(#list) .. ")"
 end
 
 local function runActorSafe(actorObj: any, code: string): boolean
-	if not actorObj or type(code) ~= "string" then
-		return false
-	end
+	if not actorObj or type(code) ~= "string" then return false end
 	local fn = getExecFn("run_on_actor")
-	if not fn then
-		return false
-	end
+	if not fn then return false end
 	local ok, err = pcall(fn, actorObj, code)
-	if not ok then
-		warn("[run_on_actor]", err)
-		return false
-	end
+	if not ok then warn("[run_on_actor]", err); return false end
 	return true
 end
 
@@ -742,6 +829,12 @@ player:SetAttribute(attrScanZ, 0)
 player:SetAttribute(attrScanMsg, "")
 player:SetAttribute(attrForceSellReq, 0)
 player:SetAttribute(attrWebhookTestReq, 0)
+player:SetAttribute(attrStatsWebhookReq, 0)
+player:SetAttribute(attrStatsSyncSeq, 0)
+player:SetAttribute(attrSellEventSeq, 0)
+player:SetAttribute(attrSellEventJson, "")
+player:SetAttribute(attrMerchantEventSeq, 0)
+player:SetAttribute(attrMerchantEventTag, "")
 
 if type(player:GetAttribute(attrBiomeCurrent)) ~= "string" then player:SetAttribute(attrBiomeCurrent, "NORMAL") end
 if tonumber(player:GetAttribute(attrBiomeSeq)) == nil then player:SetAttribute(attrBiomeSeq, 0) end
@@ -755,6 +848,8 @@ if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSel
 if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
 if player:GetAttribute(attrMerchantDetectEnabled) == nil then player:SetAttribute(attrMerchantDetectEnabled, true) end
 
+syncStatsToAttributes()
+
 local fileSpots, fileSelected = loadSpotsFile()
 do
 	local attrSpots = decodeSpotList(player:GetAttribute(attrSavedSpots))
@@ -763,16 +858,13 @@ do
 		local pos = Vector3.new(entry.x, entry.y, entry.z)
 		local dup = false
 		for _, m in ipairs(merged) do
-			if (Vector3.new(m.x, m.y, m.z) - pos).Magnitude <= 4 then dup = true break end
+			if (Vector3.new(m.x, m.y, m.z) - pos).Magnitude <= 4 then dup = true; break end
 		end
 		if not dup then table.insert(merged, entry) end
 	end
 	player:SetAttribute(attrSavedSpots, encodeSpotList(merged))
-
 	local chosenSelected = fileSelected
-	if not chosenSelected or chosenSelected == "" then
-		chosenSelected = (#merged > 0) and merged[1].key or AUTO_SPOT_LABEL
-	end
+	if not chosenSelected or chosenSelected == "" then chosenSelected = (#merged > 0) and merged[1].key or AUTO_SPOT_LABEL end
 	player:SetAttribute(attrSelectedSpot, chosenSelected)
 	saveSpotsFile(merged, chosenSelected)
 end
@@ -787,25 +879,26 @@ if type(player:GetAttribute(attrMerchantRoleMapJson)) ~= "string" then player:Se
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
 
--- Session Started Webhook (ส่งทันทีตอนรันสคริปต์)
-task.spawn(function()
-	task.wait(0.5)
-	local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+-- Session Started Webhook (รอจนกว่า URL พร้อม/ถูกตั้งค่า แล้วส่ง 1 ครั้งต่อ session)
+local sessionStartedSent = false
+local function trySendSessionStartedWebhook()
+	if sessionStartedSent then return end
+	local url = getWebhookUrlTrimmed()
 	if url == "" then return end
+	sessionStartedSent = true
 	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 	local jobId = tostring(game.JobId)
 	local fields = {
 		{ name = "Player", value = string.format("%s (@%s)", player.DisplayName, player.Name), inline = true },
 		{ name = "Job ID", value = jobId ~= "" and jobId or "Studio", inline = true },
+		{ name = "All-Time Stats", value = string.format("Caught: %d | Fail: %d", persistentStats.totalCaught, persistentStats.totalFail), inline = true },
 		{ name = "AutoFish / AutoSell / AutoExec", value = string.format("%s / %s / %s",
 			player:GetAttribute(attrEnabled) == true and "ON" or "OFF",
 			player:GetAttribute(attrAutoSell) == true and "ON" or "OFF",
 			player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
 		), inline = false },
 	}
-	if psLink ~= "" then
-		table.insert(fields, { name = "Private Server", value = psLink, inline = false })
-	end
+	if psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
 	local body = HttpService:JSONEncode({
 		embeds = { {
 			title = "Session Started",
@@ -815,7 +908,108 @@ task.spawn(function()
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		} },
 	})
-	httpPostJson(url, body)
+	task.spawn(function()
+		local ok, res = httpPostJson(url, body)
+		if not ok then
+			sessionStartedSent = false
+			warn("[session webhook] post failed:", res)
+		end
+	end)
+end
+
+local webhookUrlConn = player:GetAttributeChangedSignal(attrWebhookUrl):Connect(function()
+	if player:GetAttribute(attrSession) ~= bridgeSession then return end
+	trySendSessionStartedWebhook()
+end)
+
+task.spawn(function()
+	for _ = 1, 20 do
+		if sessionStartedSent or player:GetAttribute(attrSession) ~= bridgeSession then break end
+		trySendSessionStartedWebhook()
+		task.wait(0.5)
+	end
+end)
+
+-- Sell Event Webhook Listener (รับจาก Actor ตอนเริ่มขายและขายเสร็จ)
+local lastSellEventSeqSeen = tonumber(player:GetAttribute(attrSellEventSeq)) or 0
+local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect(function()
+	if player:GetAttribute(attrSession) ~= bridgeSession then return end
+	local seq = tonumber(player:GetAttribute(attrSellEventSeq)) or 0
+	if seq == lastSellEventSeqSeen then return end
+	lastSellEventSeqSeen = seq
+
+	local url = getWebhookUrlTrimmed()
+	if url == "" then return end
+
+	local raw = tostring(player:GetAttribute(attrSellEventJson) or "")
+	local okDec, ev = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDec or type(ev) ~= "table" then return end
+
+	local stage = tostring(ev.stage or "completed")
+	local reason = tostring(ev.reason or "auto")
+	local beforeCount = tonumber(ev.beforeCount) or 0
+	local afterCount = tonumber(ev.afterCount) or 0
+	local capacity = tonumber(ev.capacity) or 0
+	local soldDelta = math.max(0, beforeCount - afterCount)
+	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+
+	local title, desc, color = "Sell Completed", "> # Fish Sold", 0x2ECC71
+	if stage == "started" then
+		title = "Selling Started"
+		desc = "> # Heading to Fish Shop"
+		color = 0xF1C40F
+	elseif stage == "failed" then
+		title = "Sell Incomplete"
+		desc = "> # Sell Cycle Failed"
+		color = 0xE74C3C
+	end
+
+	local fields = {
+		{ name = "Reason", value = reason, inline = true },
+		{ name = "Bag", value = string.format("%d -> %d / %d", beforeCount, afterCount, capacity), inline = true },
+		{ name = "Sold (est.)", value = tostring(soldDelta), inline = true },
+		{ name = "Session Time", value = formatSessionTime(), inline = true },
+	}
+	if psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
+
+	local body = HttpService:JSONEncode({
+		embeds = { {
+			title = title,
+			description = desc,
+			color = color,
+			fields = fields,
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		} },
+	})
+	task.spawn(function()
+		local ok, res = httpPostJson(url, body)
+		if not ok then warn("[sell webhook] post failed:", res) end
+	end)
+end)
+
+-- Stats Sync Listener (รับผลจับ/Fail จาก Actor แล้วอัปเดตทั้ง Session + All-Time)
+local lastStatsSyncSeen = tonumber(player:GetAttribute(attrStatsSyncSeq)) or 0
+local lastSyncedCaught = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalCaught)) or persistentStats.totalCaught))
+local lastSyncedFail = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalFail)) or persistentStats.totalFail))
+
+local statsSyncConn = player:GetAttributeChangedSignal(attrStatsSyncSeq):Connect(function()
+	if player:GetAttribute(attrSession) ~= bridgeSession then return end
+	local seq = tonumber(player:GetAttribute(attrStatsSyncSeq)) or 0
+	if seq == lastStatsSyncSeen then return end
+	lastStatsSyncSeen = seq
+
+	local c = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalCaught)) or lastSyncedCaught))
+	local f = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalFail)) or lastSyncedFail))
+	local dCaught = math.max(0, c - lastSyncedCaught)
+	local dFail = math.max(0, f - lastSyncedFail)
+	lastSyncedCaught = c
+	lastSyncedFail = f
+
+	sessionStats.totalCaught += dCaught
+	sessionStats.totalFail += dFail
+	persistentStats.totalCaught = c
+	persistentStats.totalFail = f
+	flushRunningTime(true)
 end)
 
 local queueSignalConn = player:GetAttributeChangedSignal(attrQueueSync):Connect(function()
@@ -835,17 +1029,13 @@ local isApplyingSpotConfig = false
 local function buildSpotOptions(): { string }
 	local list = decodeSpotList(player:GetAttribute(attrSavedSpots))
 	local options = { AUTO_SPOT_LABEL }
-	for _, entry in ipairs(list) do
-		table.insert(options, entry.key)
-	end
+	for _, entry in ipairs(list) do table.insert(options, entry.key) end
 	return options
 end
 
 local function notifyRayfield(title: string, content: string, duration: number?)
 	if okRayfield and type(Rayfield) == "table" and type(Rayfield.Notify) == "function" then
-		pcall(function()
-			Rayfield:Notify({ Title = title, Content = content, Duration = duration or 4 })
-		end)
+		pcall(function() Rayfield:Notify({ Title = title, Content = content, Duration = duration or 4 }) end)
 	end
 end
 
@@ -855,38 +1045,22 @@ local function refreshSpotDropdown(selectTarget: string?)
 	local options = buildSpotOptions()
 	local target = selectTarget and extractDropdownOption(selectTarget) or currentDropdownSelection
 	local valid = false
-	for _, opt in ipairs(options) do
-		if opt == target then valid = true break end
-	end
+	for _, opt in ipairs(options) do if opt == target then valid = true; break end end
 	if not valid then
 		local _, diskSelected = loadSpotsFile()
 		if diskSelected then
-			for _, opt in ipairs(options) do
-				if opt == diskSelected then
-					target = diskSelected
-					valid = true
-					break
-				end
-			end
+			for _, opt in ipairs(options) do if opt == diskSelected then target = diskSelected; valid = true; break end end
 		end
 	end
-	if not valid then
-		target = (#list > 0) and list[1].key or AUTO_SPOT_LABEL
-	end
+	if not valid then target = (#list > 0) and list[1].key or AUTO_SPOT_LABEL end
 
 	isApplyingSpotConfig = true
 	currentDropdownSelection = target
 	player:SetAttribute(attrSelectedSpot, target)
 	saveSpotsFile(list, target)
-	if type(spotDropdown.Refresh) == "function" then
-		pcall(function() spotDropdown:Refresh(options, true) end)
-	end
-	if type(spotDropdown.Set) == "function" then
-		pcall(function() spotDropdown:Set({ target }) end)
-	end
-	task.delay(0.15, function()
-		isApplyingSpotConfig = false
-	end)
+	if type(spotDropdown.Refresh) == "function" then pcall(function() spotDropdown:Refresh(options, true) end) end
+	if type(spotDropdown.Set) == "function" then pcall(function() spotDropdown:Set({ target }) end) end
+	task.delay(0.15, function() isApplyingSpotConfig = false end)
 end
 
 local function computeActivityStatus(): string
@@ -901,11 +1075,28 @@ local function getCurrentBiomeDisplay(): string
 end
 
 local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsLabel, homeStatsLabel, homeWebhookLabel
+local statsTotalBiomesLabel, statsPermBiomesLabel, statsEventBiomesLabel
+local statsTotalMerchantsLabel, statsMerchantsDetailLabel
+local statsCaughtLabel, statsFailedLabel, statsRunningTimeLabel
 
 local function setLabelSafe(lbl, text: string)
-	if lbl and type(lbl.Set) == "function" then
-		pcall(function() lbl:Set(text) end)
-	end
+	if lbl and type(lbl.Set) == "function" then pcall(function() lbl:Set(text) end) end
+end
+
+local function refreshStatsTab()
+	local totalBiomes = sumBiomeCounts(persistentStats.biomeCounts)
+	local permTotal = sumBiomeCounts(persistentStats.biomeCounts, PERMANENT_BIOME_LIST)
+	local eventTotal = sumBiomeCounts(persistentStats.biomeCounts, EVENT_BIOME_LIST)
+	local totalMerchants = sumMerchantCounts(persistentStats.merchantCounts)
+
+	setLabelSafe(statsTotalBiomesLabel, "Total Biomes: " .. tostring(totalBiomes))
+	setLabelSafe(statsPermBiomesLabel, string.format("Permanent Biomes (%d): %s", permTotal, formatCountLines(PERMANENT_BIOME_LIST, persistentStats.biomeCounts, "None")))
+	setLabelSafe(statsEventBiomesLabel, string.format("Event Biomes - Aurora (%d): %s", eventTotal, formatCountLines(EVENT_BIOME_LIST, persistentStats.biomeCounts, "None")))
+	setLabelSafe(statsTotalMerchantsLabel, "Total Merchants: " .. tostring(totalMerchants))
+	setLabelSafe(statsMerchantsDetailLabel, "Merchants: " .. formatCountLines(MERCHANT_LIST, persistentStats.merchantCounts, "None"))
+	setLabelSafe(statsCaughtLabel, "Total Fish Caught: " .. tostring(persistentStats.totalCaught))
+	setLabelSafe(statsFailedLabel, "Total Fish Failed Caught: " .. tostring(persistentStats.totalFail))
+	setLabelSafe(statsRunningTimeLabel, "Total Running Time: " .. formatDuration(getAllTimeRunningSec()))
 end
 
 local function refreshHomeStatus()
@@ -920,9 +1111,9 @@ local function refreshHomeStatus()
 	local autoFishOn = player:GetAttribute(attrEnabled) == true and "ON" or "OFF"
 	local autoSellOn = player:GetAttribute(attrAutoSell) == true and "ON" or "OFF"
 	local autoExecOn = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
-	local statsText = tostring(player:GetAttribute(attrCatchStats) or "Caught: 0 | Fail: 0")
+	local statsText = string.format("Caught: %d | Fail: %d", persistentStats.totalCaught, persistentStats.totalFail)
 	local lastAct = tostring(player:GetAttribute(attrLastActivity) or "-")
-	local hasWebhook = tostring(player:GetAttribute(attrWebhookUrl) or "") ~= ""
+	local hasWebhook = getWebhookUrlTrimmed() ~= ""
 	local hasPsLink = tostring(player:GetAttribute(attrPrivateServerLink) or "") ~= ""
 	local jobShort = tostring(game.JobId)
 	if #jobShort > 12 then jobShort = jobShort:sub(1, 12) .. "..." end
@@ -932,8 +1123,10 @@ local function refreshHomeStatus()
 	setLabelSafe(homeBagLabel, "Bag / Limit: " .. bagText .. " | Cap: " .. (bagLimit > 0 and tostring(bagLimit) or "Game"))
 	setLabelSafe(homeSpotLabel, "Spot: " .. selectedSpot .. " | Saved: " .. tostring(savedCount))
 	setLabelSafe(homeFlagsLabel, string.format("AutoFish: %s | AutoSell: %s | AutoExec: %s", autoFishOn, autoSellOn, autoExecOn))
-	setLabelSafe(homeStatsLabel, "Session: " .. statsText .. " | Uptime: " .. fmtElapsed())
+	setLabelSafe(homeStatsLabel, "All-Time: " .. statsText .. " | Uptime: " .. fmtElapsed())
 	setLabelSafe(homeWebhookLabel, string.format("Webhook: %s | PS: %s | Job: %s", hasWebhook and "OK" or "No", hasPsLink and "OK" or "No", jobShort ~= "" and jobShort or "Studio"))
+
+	refreshStatsTab()
 end
 
 local scanSignalConn = nil
@@ -947,16 +1140,18 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	local homeTab = rayfieldWindow:CreateTab("Home")
+	local statsTab = rayfieldWindow:CreateTab("Stats")
 	local mainTab = rayfieldWindow:CreateTab("Main")
 	local webhookTab = rayfieldWindow:CreateTab("Biome Webhook")
 	local miscTab = rayfieldWindow:CreateTab("Misc")
 
+	-- Home Tab
 	homeBiomeLabel = homeTab:CreateLabel("Biome: NORMAL (Scan: ON 3s)")
 	homeActivityLabel = homeTab:CreateLabel("Activity Status: Fishing")
 	homeBagLabel = homeTab:CreateLabel("Bag / Limit: 0/0 | Cap: Game")
 	homeSpotLabel = homeTab:CreateLabel("Spot: Auto (Saved First) | Saved: 0")
 	homeFlagsLabel = homeTab:CreateLabel("AutoFish: ON | AutoSell: OFF | AutoExec: ON")
-	homeStatsLabel = homeTab:CreateLabel("Session: Caught: 0 | Fail: 0 | Uptime: 0.00s")
+	homeStatsLabel = homeTab:CreateLabel("All-Time: Caught: 0 | Fail: 0 | Uptime: 0.00s")
 	homeWebhookLabel = homeTab:CreateLabel("Webhook: No | PS: No | Job: -")
 
 	homeTab:CreateButton({
@@ -976,6 +1171,26 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
+	-- Stats Tab (All-Time Persistent)
+	statsTotalBiomesLabel = statsTab:CreateLabel("Total Biomes: 0")
+	statsPermBiomesLabel = statsTab:CreateLabel("Permanent Biomes (0): None")
+	statsEventBiomesLabel = statsTab:CreateLabel("Event Biomes - Aurora (0): None")
+	statsTotalMerchantsLabel = statsTab:CreateLabel("Total Merchants: 0")
+	statsMerchantsDetailLabel = statsTab:CreateLabel("Merchants: None")
+	statsCaughtLabel = statsTab:CreateLabel("Total Fish Caught: 0")
+	statsFailedLabel = statsTab:CreateLabel("Total Fish Failed Caught: 0")
+	statsRunningTimeLabel = statsTab:CreateLabel("Total Running Time: 0m 00s")
+
+	statsTab:CreateButton({
+		Name = "Save Stats Now",
+		Callback = function()
+			flushRunningTime(true)
+			refreshStatsTab()
+			notifyRayfield("Stats", "All-time stats saved.", 3)
+		end,
+	})
+
+	-- Main Tab
 	mainTab:CreateToggle({
 		Name = "Auto Fish",
 		CurrentValue = player:GetAttribute(attrEnabled) ~= false,
@@ -1113,6 +1328,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Callback = function(text)
 			player:SetAttribute(attrWebhookUrl, tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 			refreshHomeStatus()
+			trySendSessionStartedWebhook()
 		end,
 	})
 
@@ -1152,7 +1368,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local merchantPingMap = decodeMerchantPingMap(player:GetAttribute(attrMerchantPingJson))
 	local merchantRoleMap = decodeMerchantRoleMap(player:GetAttribute(attrMerchantRoleMapJson))
 
-	for _, merchantName in ipairs(getMerchantNamesUpper()) do
+	for _, merchantName in ipairs(MERCHANT_LIST) do
 		local safeKey = merchantName:gsub("%s+", "_")
 		local curMPing = normalizePingMode(merchantPingMap[merchantName])
 		local curMRole = tostring(merchantRoleMap[merchantName] or "")
@@ -1220,6 +1436,14 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	end
 
 	webhookTab:CreateButton({
+		Name = "Send Stats Webhook",
+		Callback = function()
+			postStatsWebhook("Manual Session Stats Request")
+			notifyRayfield("Biome Webhook", "Session stats webhook sent.", 3)
+		end,
+	})
+
+	webhookTab:CreateButton({
 		Name = "Send Test Webhook",
 		Callback = function()
 			player:SetAttribute(attrWebhookTestReq, (tonumber(player:GetAttribute(attrWebhookTestReq)) or 0) + 1)
@@ -1228,29 +1452,29 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	})
 
 	pcall(function() Rayfield:LoadConfiguration() end)
-
 	Rayfield:SetVisibility(false)
+	trySendSessionStartedWebhook()
 
 	local postLoadSpots, postLoadSelected = loadSpotsFile()
 	local finalSpots = normalizeSpotList(postLoadSpots)
-	if #finalSpots == 0 then
-		finalSpots = decodeSpotList(player:GetAttribute(attrSavedSpots))
-	end
+	if #finalSpots == 0 then finalSpots = decodeSpotList(player:GetAttribute(attrSavedSpots)) end
 	player:SetAttribute(attrSavedSpots, encodeSpotList(finalSpots))
 
 	local finalSelected = postLoadSelected
-	if not finalSelected or finalSelected == "" then
-		finalSelected = (#finalSpots > 0) and finalSpots[1].key or AUTO_SPOT_LABEL
-	end
+	if not finalSelected or finalSelected == "" then finalSelected = (#finalSpots > 0) and finalSpots[1].key or AUTO_SPOT_LABEL end
 	saveSpotsFile(finalSpots, finalSelected)
 	refreshSpotDropdown(finalSelected)
 	refreshHomeStatus()
 
 	task.spawn(function()
+		local saveTick = 0
 		while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+			saveTick += 1
+			flushRunningTime(saveTick % 15 == 0)
 			refreshHomeStatus()
 			task.wait(1)
 		end
+		flushRunningTime(true)
 	end)
 
 	local lastScanSeqSeen = tonumber(player:GetAttribute(attrScanSeq)) or 0
@@ -1261,9 +1485,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		lastScanSeqSeen = seq
 
 		local okScan = player:GetAttribute(attrScanOk) == true
-		local sx = roundCoord(player:GetAttribute(attrScanX))
-		local sy = roundCoord(player:GetAttribute(attrScanY))
-		local sz = roundCoord(player:GetAttribute(attrScanZ))
+		local sx, sy, sz = roundCoord(player:GetAttribute(attrScanX)), roundCoord(player:GetAttribute(attrScanY)), roundCoord(player:GetAttribute(attrScanZ))
 		local msg = tostring(player:GetAttribute(attrScanMsg) or "")
 		if not okScan or not sx or not sy or not sz then
 			notifyRayfield("Fishing Spot", msg ~= "" and msg or "No fishing spot found within 20 studs.", 4)
@@ -1276,13 +1498,10 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		for _, entry in ipairs(list) do
 			if (Vector3.new(entry.x, entry.y, entry.z) - Vector3.new(sx, sy, sz)).Magnitude <= 4 then
 				entry.x, entry.y, entry.z, entry.key = sx, sy, sz, posKey
-				updated = true
-				break
+				updated = true; break
 			end
 		end
-		if not updated then
-			table.insert(list, { key = posKey, x = sx, y = sy, z = sz })
-		end
+		if not updated then table.insert(list, { key = posKey, x = sx, y = sy, z = sz }) end
 		player:SetAttribute(attrSavedSpots, encodeSpotList(list))
 		saveSpotsFile(list, posKey)
 		refreshSpotDropdown(posKey)
@@ -1293,18 +1512,14 @@ else
 	warn("[ui] Rayfield load failed, keeping bridge attributes only")
 end
 
--- Branch A (Independent): Toggleable UI Biome Scanner (interval/2) + 2-Step Merged Transition Webhook Watcher
+-- Branch A (Independent): Toggleable UI Biome Scanner + Persistent Biome Counter + Webhook Watcher
 task.spawn(function()
 	local cachedContainer: Instance? = nil
 	local lastGlitchedRawLogged = ""
 
 	local function countDirectTextLabels(inst: Instance): number
 		local n = 0
-		for _, child in ipairs(inst:GetChildren()) do
-			if child:IsA("TextLabel") then
-				n += 1
-			end
-		end
+		for _, child in ipairs(inst:GetChildren()) do if child:IsA("TextLabel") then n += 1 end end
 		return n
 	end
 
@@ -1312,13 +1527,9 @@ task.spawn(function()
 		local d = depth or 0
 		if d > 10 then return nil end
 		for _, child in ipairs(root:GetChildren()) do
-			if child:IsA("TextLabel") and countDirectTextLabels(child) >= 2 then
-				return child
-			end
+			if child:IsA("TextLabel") and countDirectTextLabels(child) >= 2 then return child end
 			local deeper = findBiomeContainer(child, d + 1)
-			if deeper then
-				return deeper
-			end
+			if deeper then return deeper end
 		end
 		return nil
 	end
@@ -1333,20 +1544,13 @@ task.spawn(function()
 	local function scanUiBiome(): string?
 		local playerGui = player:FindFirstChildOfClass("PlayerGui")
 		if not playerGui then return nil end
-
 		local searchRoot: Instance = playerGui:FindFirstChild("MainInterface") or playerGui
-
-		if cachedContainer and (not cachedContainer.Parent or countDirectTextLabels(cachedContainer) < 2) then
-			cachedContainer = nil
-		end
+		if cachedContainer and (not cachedContainer.Parent or countDirectTextLabels(cachedContainer) < 2) then cachedContainer = nil end
 		if not cachedContainer then
 			cachedContainer = findBiomeContainer(searchRoot, 0)
-			if not cachedContainer and searchRoot ~= playerGui then
-				cachedContainer = findBiomeContainer(playerGui, 0)
-			end
+			if not cachedContainer and searchRoot ~= playerGui then cachedContainer = findBiomeContainer(playerGui, 0) end
 		end
 		if not cachedContainer then return nil end
-
 		local fallbackBiome: string? = nil
 		for _, child in ipairs(cachedContainer:GetChildren()) do
 			if child:IsA("TextLabel") and not isGlitchOverlayLabel(child) then
@@ -1357,9 +1561,7 @@ task.spawn(function()
 						lastGlitchedRawLogged = rawText
 						print("[biome raw]", biome, rawText)
 					end
-					if child.ZIndex >= 2 then
-						return biome
-					end
+					if child.ZIndex >= 2 then return biome end
 					fallbackBiome = fallbackBiome or biome
 				end
 			end
@@ -1373,42 +1575,32 @@ task.spawn(function()
 	local lastNotifiedBiome = nil
 	local glitchedLatched = false
 	local lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
+	local lastStatsReqSeen = tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0
 
 	local function buildMention(biomeName: string): (string, table)
 		local pMap = decodePingMap(player:GetAttribute(attrWebhookPingJson))
 		local rMap = decodeRoleMap(player:GetAttribute(attrWebhookRoleMapJson))
 		local mode = normalizePingMode(pMap[biomeName])
 		local roleId = tostring(rMap[biomeName] or ""):gsub("%D", "")
-		if mode == "Everyone" then
-			return "@everyone", { parse = { "everyone" } }
-		end
-		if mode == "Role" and roleId ~= "" then
-			return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } }
-		end
+		if mode == "Everyone" then return "@everyone", { parse = { "everyone" } } end
+		if mode == "Role" and roleId ~= "" then return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } } end
 		return "", { parse = {} }
 	end
 
 	local function getDiscordTimestampTag(): string
 		local epoch = nil
-		pcall(function()
-			epoch = os.time()
-		end)
-		if type(epoch) ~= "number" or epoch <= 0 then
-			return ""
-		end
+		pcall(function() epoch = os.time() end)
+		if type(epoch) ~= "number" or epoch <= 0 then return "" end
 		return string.format("<t:%d:F> (<t:%d:R>)", epoch, epoch)
 	end
 
 	local function buildEmbed(kind: string, prevBiome: string, currBiome: string)
 		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 		local title = getDiscordTimestampTag()
-		if title == "" then
-			title = os.date("!%A, %B %d, %Y at %I:%M %p UTC")
-		end
+		if title == "" then title = os.date("!%A, %B %d, %Y at %I:%M %p UTC") end
 
 		local description, color, thumbBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome
 		local includePrivateServer = false
-
 		if kind == "spawn" then
 			description = string.format("> # Biome Started - %s", currBiome)
 			color = BIOME_COLORS[currBiome] or 0x57F287
@@ -1429,10 +1621,9 @@ task.spawn(function()
 		local fields = {
 			{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
 			{ name = "Session Time", value = formatSessionTime(), inline = true },
+			{ name = "Seen Count (All-Time)", value = tostring(persistentStats.biomeCounts[currBiome] or 0), inline = true },
 		}
-		if includePrivateServer and psLink ~= "" then
-			table.insert(fields, { name = "Private Server", value = psLink, inline = false })
-		end
+		if includePrivateServer and psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
 
 		local embed = {
 			title = title,
@@ -1441,31 +1632,24 @@ task.spawn(function()
 			fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		}
-
 		local thumbUrl = tostring(BIOME_THUMBNAILS[thumbBiome] or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		if thumbUrl ~= "" then
-			embed.thumbnail = { url = thumbUrl }
-		end
-
+		if thumbUrl ~= "" then embed.thumbnail = { url = thumbUrl } end
 		return embed
 	end
 
 	local function flushTransitions(transitions, isTest: boolean?)
-		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local url = getWebhookUrlTrimmed()
 		if url == "" then
 			if isTest then notifyRayfield("Biome Webhook", "Set Discord Webhook URL first.", 3) end
 			return
 		end
 		local debounceSec = math.clamp(tonumber(player:GetAttribute(attrWebhookDebounce)) or 3, 0, 60)
 		local now = os.clock()
-		if not isTest and debounceSec > 0 and (now - lastSendAt < debounceSec) then
-			return
-		end
+		if not isTest and debounceSec > 0 and (now - lastSendAt < debounceSec) then return end
 		lastSendAt = now
 
 		local embeds = {}
 		local mentionContent, allowedMentions = "", { parse = {} }
-
 		for _, tr in ipairs(transitions) do
 			if tr.kind == "test" then
 				mentionContent, allowedMentions = buildMention(tr.curr)
@@ -1478,39 +1662,23 @@ task.spawn(function()
 					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
 				end
 			elseif tr.kind == "merged" then
-				if tr.prev ~= "NORMAL" then
-					table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr))
-				end
+				if tr.prev ~= "NORMAL" then table.insert(embeds, buildEmbed("ended", tr.prev, tr.curr)) end
 				if tr.curr ~= "NORMAL" then
 					mentionContent, allowedMentions = buildMention(tr.curr)
 					table.insert(embeds, buildEmbed("spawn", tr.prev, tr.curr))
 				end
 			end
 		end
-
 		if #embeds == 0 then return end
 
-		local body = HttpService:JSONEncode({
-			content = mentionContent,
-			embeds = embeds,
-			allowed_mentions = allowedMentions,
-		})
-
+		local body = HttpService:JSONEncode({ content = mentionContent, embeds = embeds, allowed_mentions = allowedMentions })
 		task.spawn(function()
 			local ok, res = httpPostJson(url, body)
-			if not ok then
-				warn("[biome webhook] post failed:", res)
+			if not ok then warn("[biome webhook] post failed:", res)
 			elseif type(res) == "table" and res.StatusCode and (res.StatusCode < 200 or res.StatusCode >= 300) then
 				warn("[biome webhook] discord rejected:", res.StatusCode, res.Body)
-			elseif isTest then
-				notifyRayfield("Biome Webhook", "Test webhook sent.", 3)
-			end
+			elseif isTest then notifyRayfield("Biome Webhook", "Test webhook sent.", 3) end
 		end)
-	end
-
-	local function triggerTestWebhookNow()
-		local sample = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "WINDY"
-		flushTransitions({ { kind = "test", prev = "NORMAL", curr = sample } }, true)
 	end
 
 	local testWebhookConn = player:GetAttributeChangedSignal(attrWebhookTestReq):Connect(function()
@@ -1518,14 +1686,22 @@ task.spawn(function()
 		local req = tonumber(player:GetAttribute(attrWebhookTestReq)) or 0
 		if req ~= lastTestSeen then
 			lastTestSeen = req
-			triggerTestWebhookNow()
+			local sample = normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "WINDY"
+			flushTransitions({ { kind = "test", prev = "NORMAL", curr = sample } }, true)
+		end
+	end)
+
+	local statsReqConn = player:GetAttributeChangedSignal(attrStatsWebhookReq):Connect(function()
+		if player:GetAttribute(attrSession) ~= bridgeSession then return end
+		local req = tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0
+		if req ~= lastStatsReqSeen then
+			lastStatsReqSeen = req
+			postStatsWebhook("Post-Sell Session Summary")
 		end
 	end)
 
 	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
 		local okLoop, loopErr = pcall(function()
-			lastTestSeen = tonumber(player:GetAttribute(attrWebhookTestReq)) or lastTestSeen
-
 			if player:GetAttribute(attrBiomeScanEnabled) ~= false then
 				local curr = scanUiBiome()
 				if curr and KNOWN_BIOMES[curr] then
@@ -1533,29 +1709,22 @@ task.spawn(function()
 						player:SetAttribute(attrBiomeCurrent, curr)
 						player:SetAttribute(attrBiomeSeq, (tonumber(player:GetAttribute(attrBiomeSeq)) or 0) + 1)
 					end
-
-					if curr ~= "GLITCHED" then
-						glitchedLatched = false
-					end
+					if curr ~= "GLITCHED" then glitchedLatched = false end
 
 					if lastBiomeState == nil then
 						lastBiomeState = curr
-						if curr == "GLITCHED" then
-							glitchedLatched = true
-						end
+						recordBiomeEncounter(curr)
+						if curr == "GLITCHED" then glitchedLatched = true end
 					elseif pendingTransition then
-						local nextPrev = pendingTransition.prev
-						local nextCurr = curr
+						local nextPrev, nextCurr = pendingTransition.prev, curr
 						pendingTransition = nil
 						lastBiomeState = nextCurr
-
 						if nextCurr == "GLITCHED" and glitchedLatched then
-							-- Already notified for this GLITCHED run
+							-- already latched
 						else
 							local trKind = (nextCurr ~= nextPrev) and "merged" or "single"
-							if nextCurr == "GLITCHED" then
-								glitchedLatched = true
-							end
+							if nextCurr ~= nextPrev then recordBiomeEncounter(nextCurr) end
+							if nextCurr == "GLITCHED" then glitchedLatched = true end
 							if nextCurr ~= lastNotifiedBiome or trKind == "merged" then
 								lastNotifiedBiome = nextCurr
 								flushTransitions({ { kind = trKind, prev = nextPrev, curr = nextCurr } }, false)
@@ -1565,26 +1734,22 @@ task.spawn(function()
 						if curr == "GLITCHED" and glitchedLatched then
 							lastBiomeState = curr
 						else
-							pendingTransition = {
-								prev = lastBiomeState,
-								curr = curr,
-							}
+							pendingTransition = { prev = lastBiomeState, curr = curr }
 						end
 					end
 				end
 			end
 		end)
-		if not okLoop then
-			warn("[biome scanner]", loopErr)
-		end
+		if not okLoop then warn("[biome scanner]", loopErr) end
 		local interval = math.clamp(tonumber(player:GetAttribute(attrBiomeScanInterval)) or 3, 1, 10)
 		task.wait(math.max(0.5, interval / 2))
 	end
 
 	pcall(function() testWebhookConn:Disconnect() end)
+	pcall(function() statsReqConn:Disconnect() end)
 end)
 
--- Standalone Merchant Detector (แยกอิสระจาก Biome และ Auto Fish, อ่าน RBXGeneral + รองรับ Ping เหมือน Biome)
+-- Standalone Merchant Detector + Counter
 do
 	local merchantEnv = getEnv()
 	local merchantSessionId = HttpService:GenerateGUID(false)
@@ -1612,29 +1777,22 @@ do
 			local rMap = decodeMerchantRoleMap(player:GetAttribute(attrMerchantRoleMapJson))
 			local mode = normalizePingMode(pMap[tag])
 			local roleId = tostring(rMap[tag] or ""):gsub("%D", "")
-			if mode == "Everyone" then
-				return "@everyone", { parse = { "everyone" } }
-			end
-			if mode == "Role" and roleId ~= "" then
-				return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } }
-			end
+			if mode == "Everyone" then return "@everyone", { parse = { "everyone" } } end
+			if mode == "Role" and roleId ~= "" then return string.format("<@&%s>", roleId), { parse = {}, roles = { roleId } } end
 			return "", { parse = {} }
 		end
 
 		local function postMerchantWebhook(tag: string, text: string)
-			local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+			local url = getWebhookUrlTrimmed()
 			if url == "" then return end
-
 			local mentionContent, allowedMentions = buildMerchantMention(tag)
 			local fields = {
 				{ name = "Merchant", value = tag, inline = true },
+				{ name = "Seen (Session / All-Time)", value = string.format("%d / %d", sessionStats.merchantCounts[tag] or 0, persistentStats.merchantCounts[tag] or 0), inline = true },
 				{ name = "Session Time", value = formatSessionTime(), inline = true },
 			}
 			local ps = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-			if ps ~= "" then
-				table.insert(fields, { name = "Private Server", value = ps, inline = false })
-			end
-
+			if ps ~= "" then table.insert(fields, { name = "Private Server", value = ps, inline = false }) end
 			local embed = {
 				title = "Merchant Detected",
 				description = "> # " .. tag .. "\n" .. text,
@@ -1643,21 +1801,11 @@ do
 				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 			}
 			local thumbUrl = getMerchantThumbnail(tag)
-			if thumbUrl ~= "" then
-				embed.thumbnail = { url = thumbUrl }
-			end
-
-			local body = HttpService:JSONEncode({
-				content = mentionContent,
-				embeds = { embed },
-				allowed_mentions = allowedMentions,
-			})
-
+			if thumbUrl ~= "" then embed.thumbnail = { url = thumbUrl } end
+			local body = HttpService:JSONEncode({ content = mentionContent, embeds = { embed }, allowed_mentions = allowedMentions })
 			task.spawn(function()
 				local ok, res = httpPostJson(url, body)
-				if not ok then
-					warn("[merchant webhook] post failed:", res)
-				end
+				if not ok then warn("[merchant webhook] post failed:", res) end
 			end)
 		end
 
@@ -1666,7 +1814,6 @@ do
 			if not ch then return true end
 			local chName = tostring(ch.Name or "")
 			if MERCHANT_CHANNELS[chName] then return true end
-			-- เผื่อบางเซิร์ฟเวอร์ใช้ชื่อ RBXGeneral แบบมี prefix/suffix
 			if chName:find("RBXGeneral", 1, true) then return true end
 			return false
 		end
@@ -1682,9 +1829,7 @@ do
 			local prefix = stripRichText(tostring(msg.PrefixText or ""))
 			local body = stripRichText(tostring(msg.Text or ""))
 			if prefix ~= "" and body ~= "" then
-				if body:sub(1, #prefix) == prefix then
-					return body
-				end
+				if body:sub(1, #prefix) == prefix then return body end
 				return prefix .. " " .. body
 			end
 			return body ~= "" and body or prefix
@@ -1693,25 +1838,17 @@ do
 		local function isPlayerChatMessage(msg: TextChatMessage, text: string): boolean
 			local trimmed = text:match("^%s*(.-)%s*$") or ""
 			local low = trimmed:lower()
-
-			if low:match("^%[merchant%]%s*:") then
-				return false
-			end
-
+			if low:match("^%[merchant%]%s*:") then return false end
 			if trimmed:match("^%[[^%]]+%]%s*:") then return true end
 			for _, plr in ipairs(Players:GetPlayers()) do
 				local u = plr.Name:lower():gsub("(%W)", "%%%1")
 				local d = plr.DisplayName:lower():gsub("(%W)", "%%%1")
-				if low:match("^" .. u .. "%s*:") or low:match("^" .. d .. "%s*:") then
-					return true
-				end
+				if low:match("^" .. u .. "%s*:") or low:match("^" .. d .. "%s*:") then return true end
 			end
 			if msg.TextSource ~= nil then
 				local srcUserId = tonumber(msg.TextSource.UserId) or 0
 				for _, plr in ipairs(Players:GetPlayers()) do
-					if plr.UserId == srcUserId and srcUserId > 0 then
-						return true
-					end
+					if plr.UserId == srcUserId and srcUserId > 0 then return true end
 				end
 			end
 			return false
@@ -1722,33 +1859,21 @@ do
 			if low == "" then return nil end
 			if low:find("has found", 1, true) then return nil end
 			if low:match("^%[tip%]%s*:") or low:find("[tip]:", 1, true) then return nil end
-
-			-- ต้องมีคำว่า merchant ในข้อความก่อน
-			if not low:match("%f[%a]merchant%f[^%a]") then
-				return nil
-			end
-
+			if not low:match("%f[%a]merchant%f[^%a]") then return nil end
 			for _, kw in ipairs(MERCHANT_KEYWORDS) do
 				local cleanKw = tostring(kw):lower():gsub("^%s+", ""):gsub("%s+$", "")
 				if cleanKw ~= "" and cleanKw ~= "merchant" then
 					local escaped = cleanKw:gsub("(%W)", "%%%1")
-					if low:match("%f[%a]" .. escaped .. "%f[^%a]") then
-						return cleanKw:upper()
-					end
+					if low:match("%f[%a]" .. escaped .. "%f[^%a]") then return cleanKw:upper() end
 				end
 			end
 			return nil
 		end
 
-		local seenMerchant = {}
-		local lastSweep = os.clock()
-
+		local seenMerchant, lastSweep = {}, os.clock()
 		local function dedupeMerchant(key: string, ttl: number): boolean
 			local now = os.clock()
-			if now - lastSweep > 60 then
-				lastSweep = now
-				table.clear(seenMerchant)
-			end
+			if now - lastSweep > 60 then lastSweep = now; table.clear(seenMerchant) end
 			local prev = seenMerchant[key]
 			if prev and (now - prev) < ttl then return false end
 			seenMerchant[key] = now
@@ -1759,27 +1884,22 @@ do
 			if not isAlive() then return end
 			if player:GetAttribute(attrMerchantDetectEnabled) == false then return end
 			if not isAllowedMerchantChannel(msg) then return end
-
 			local text = getCombinedMessageText(msg)
 			if text == "" or isPlayerChatMessage(msg, text) then return end
-
 			local tag = matchMerchantMessage(text)
 			if not tag then return end
-
 			local cleanText = stripRichText(text)
 			if cleanText == "" then return end
-
 			local key = tag .. "|" .. cleanText
 			if not dedupeMerchant(key, 20) then return end
-
 			print("[merchant chat]", tag, "|", cleanText)
+			recordMerchantEncounter(tag)
+			player:SetAttribute(attrMerchantEventTag, tag)
+			player:SetAttribute(attrMerchantEventSeq, (tonumber(player:GetAttribute(attrMerchantEventSeq)) or 0) + 1)
 			postMerchantWebhook(tag, cleanText)
 		end)
 
-		while isAlive() do
-			task.wait(1)
-		end
-
+		while isAlive() do task.wait(1) end
 		pcall(function() merchantConn:Disconnect() end)
 	end)
 end
@@ -1790,7 +1910,10 @@ local lastPulseSeen = 0
 local bridgeStop = false
 
 local playerRemovingConn = Players.PlayerRemoving:Connect(function(plr)
-	if plr == player then bridgeStop = true end
+	if plr == player then
+		bridgeStop = true
+		flushRunningTime(true)
+	end
 end)
 
 task.spawn(function()
@@ -1812,8 +1935,12 @@ task.spawn(function()
 		end
 		task.wait(0.015)
 	end
+	flushRunningTime(true)
 	pcall(function() playerRemovingConn:Disconnect() end)
 	pcall(function() queueSignalConn:Disconnect() end)
+	pcall(function() webhookUrlConn:Disconnect() end)
+	pcall(function() sellEventConn:Disconnect() end)
+	pcall(function() statsSyncConn:Disconnect() end)
 	if scanSignalConn then pcall(function() scanSignalConn:Disconnect() end) end
 	if rayfieldWindow and type(Rayfield) == "table" and type(Rayfield.Destroy) == "function" then
 		pcall(function() Rayfield:Destroy() end)
@@ -1821,7 +1948,7 @@ task.spawn(function()
 	print("[host vim] exited | sent:", sent)
 end)
 
--- Branch C (Independent): AutoFish Actor Worker
+-- Branch C (Independent): AutoFish Actor Worker (ส่ง Sell Event + Stats Sync)
 task.spawn(function()
 	local aStart = os.clock()
 	local actor, err = findActor("ClientHandlers")
@@ -1838,9 +1965,7 @@ task.spawn(function()
 	logLoadElapsed("actor:ClientHandlers", aStart)
 
 	runActorSafe(actor, [==[
-		if not game:IsLoaded() then
-			pcall(function() game.Loaded:Wait() end)
-		end
+		if not game:IsLoaded() then pcall(function() game.Loaded:Wait() end) end
 
 		local Players = game:GetService("Players")
 		local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -1877,6 +2002,12 @@ task.spawn(function()
 		local attrBagStatus = "__FishBagStatusText"
 		local attrCatchStats = "__FishCatchStatsText"
 		local attrLastActivity = "__FishLastActivityText"
+		local attrTotalCaught = "__FishTotalCaught"
+		local attrTotalFail = "__FishTotalFail"
+		local attrStatsSyncSeq = "__FishStatsSyncSeq"
+		local attrSellEventSeq = "__FishSellEventSeq"
+		local attrSellEventJson = "__FishSellEventJson"
+		local attrStatsWebhookReq = "__FishStatsWebhookReq"
 		local sessionKey = "__OvernightAutoFish"
 		local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
@@ -1892,9 +2023,7 @@ task.spawn(function()
 
 		local startOffset = tonumber(player:GetAttribute("__FishScriptStartEpoch")) or 0
 		local actorBootClock = os.clock()
-		local function elapsedFromRun(): string
-			return string.format("%.2fs", math.max(0, startOffset + (os.clock() - actorBootClock)))
-		end
+		local function elapsedFromRun(): string return string.format("%.2fs", math.max(0, startOffset + (os.clock() - actorBootClock))) end
 		local function logStage(label: string, stageClock: number?)
 			local dur = stageClock and string.format("%.2fs", math.max(0, os.clock() - stageClock)) or "n/a"
 			print(string.format("[load timing] %s ready at +%s (wait %s)", label, elapsedFromRun(), dur))
@@ -1925,7 +2054,6 @@ task.spawn(function()
 			if not num or num ~= num or num == math.huge or num == -math.huge then return nil end
 			return math.floor(num * 100 + 0.5) / 100
 		end
-
 		local function parsePosKeyActor(raw: any): (number?, number?, number?)
 			if type(raw) ~= "string" or raw:match("^%s*table:%s*0x[%x]+") then return nil, nil, nil end
 			local sx, sy, sz = raw:match("^%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*,%s*([%-+%d%.]+)%s*$")
@@ -1934,7 +2062,6 @@ task.spawn(function()
 			if not x or not y or not z then return nil, nil, nil end
 			return x, y, z
 		end
-
 		local function decodeSavedSpots(raw: any)
 			if type(raw) ~= "string" or raw == "" then return {} end
 			local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
@@ -1942,8 +2069,7 @@ task.spawn(function()
 			local out = {}
 			for _, item in ipairs(decoded) do
 				local x, y, z = nil, nil, nil
-				if type(item) == "string" then
-					x, y, z = parsePosKeyActor(item)
+				if type(item) == "string" then x, y, z = parsePosKeyActor(item)
 				elseif type(item) == "table" then
 					x, y, z = roundCoordActor(item.x), roundCoordActor(item.y), roundCoordActor(item.z)
 					if not x or not y or not z then x, y, z = parsePosKeyActor(item.key) end
@@ -1951,9 +2077,7 @@ task.spawn(function()
 				if x and y and z then
 					local pos = Vector3.new(x, y, z)
 					local dup = false
-					for _, e in ipairs(out) do
-						if (Vector3.new(e.x, e.y, e.z) - pos).Magnitude <= 4 then dup = true break end
-					end
+					for _, e in ipairs(out) do if (Vector3.new(e.x, e.y, e.z) - pos).Magnitude <= 4 then dup = true; break end end
 					if not dup then table.insert(out, { key = string.format("%.2f,%.2f,%.2f", x, y, z), x = x, y = y, z = z }) end
 				end
 			end
@@ -1974,13 +2098,27 @@ task.spawn(function()
 		end
 		syncQueueOnTeleport()
 
+		local sellEventSeq = tonumber(player:GetAttribute(attrSellEventSeq)) or 0
+		local function emitSellEvent(stage: string, reason: string, beforeCount: number, afterCount: number, capacity: number)
+			sellEventSeq += 1
+			player:SetAttribute(attrSellEventJson, HttpService:JSONEncode({
+				stage = stage, reason = reason, beforeCount = beforeCount, afterCount = afterCount, capacity = capacity,
+			}))
+			player:SetAttribute(attrSellEventSeq, sellEventSeq)
+		end
+
+		local statsSyncSeq = tonumber(player:GetAttribute(attrStatsSyncSeq)) or 0
+		local function pushStatsToHost(totalCaught: number, totalFail: number)
+			player:SetAttribute(attrTotalCaught, totalCaught)
+			player:SetAttribute(attrTotalFail, totalFail)
+			statsSyncSeq += 1
+			player:SetAttribute(attrStatsSyncSeq, statsSyncSeq)
+		end
+
 		local isSelling, lastSellAttempt, sellFailedStreak = false, 0, 0
 		local connections, cleanups = {}, {}
-
 		local function isEnabled() return player:GetAttribute(attrEnabled) ~= false end
-		local function running()
-			return isEnabled() and player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession
-		end
+		local function running() return isEnabled() and player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession end
 		local function setMiniActive(state: boolean) player:SetAttribute(attrActive, state == true and not isSelling) end
 		local function setSellingState(state: boolean)
 			isSelling = state == true
@@ -2013,36 +2151,23 @@ task.spawn(function()
 			if not pGui then return false end
 			local mainInterface = pGui:FindFirstChild("MainInterface")
 			if not mainInterface then return false end
-			if mainInterface:IsA("ScreenGui") and mainInterface.Enabled == false then
-				return true
-			end
+			if mainInterface:IsA("ScreenGui") and mainInterface.Enabled == false then return true end
 			for _, name in ipairs({ "All", "Main", "HUD", "Frames", "MainFrame" }) do
 				local f = mainInterface:FindFirstChild(name)
-				if f and f:IsA("GuiObject") and f.Visible == false then
-					return true
-				end
+				if f and f:IsA("GuiObject") and f.Visible == false then return true end
 			end
 			return false
 		end
 
 		local function waitForCutsceneAndUiReady(maxWaitSec: number?): boolean
 			local cap = tonumber(maxWaitSec) or config.cutsceneMaxWait
-			local start = os.clock()
-			local wasHidden = false
+			local start, wasHidden = os.clock(), false
 			while running() and isAuraCutsceneHidden() do
-				if not wasHidden then
-					wasHidden = true
-					player:SetAttribute(attrLastActivity, "Waiting Cutscene")
-				end
-				if (os.clock() - start) >= cap then
-					warn("[auto sell] cutscene wait timeout, continuing with recovery")
-					return false
-				end
+				if not wasHidden then wasHidden = true; player:SetAttribute(attrLastActivity, "Waiting Cutscene") end
+				if (os.clock() - start) >= cap then return false end
 				task.wait(0.25)
 			end
-			if wasHidden then
-				task.wait(0.4)
-			end
+			if wasHidden then task.wait(0.4) end
 			return true
 		end
 
@@ -2054,10 +2179,7 @@ task.spawn(function()
 				local lastLog, done = 0, false
 				task.spawn(function()
 					while not done and running() do
-						if os.clock() - lastLog >= 6 then
-							lastLog = os.clock()
-							print("[ready gate] waiting:", parent:GetFullName() .. "." .. childName, "| +" .. elapsedFromRun())
-						end
+						if os.clock() - lastLog >= 6 then lastLog = os.clock(); print("[ready gate] waiting:", parent:GetFullName() .. "." .. childName, "| +" .. elapsedFromRun()) end
 						task.wait(2)
 					end
 				end)
@@ -2112,12 +2234,7 @@ task.spawn(function()
 
 		local resetCooldownUntil = 0
 		if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.listen) == "function" then
-			pcall(function()
-				GlobalPacket.ResetCharacter.listen(function(nextServerTime)
-					local ts = tonumber(nextServerTime)
-					if ts then resetCooldownUntil = ts end
-				end)
-			end)
+			pcall(function() GlobalPacket.ResetCharacter.listen(function(nextServerTime) local ts = tonumber(nextServerTime); if ts then resetCooldownUntil = ts end end) end)
 		end
 
 		local didLogInitialChar = false
@@ -2144,14 +2261,9 @@ task.spawn(function()
 				local hasInvStore = FishingInventoryUI and type(FishingInventoryUI.Store) == "table"
 				local hasShopStore = (not FishingShopUI) or (type(FishingShopUI.Store) == "table")
 				local hasSpot = false
-				for _, spot in ipairs(fishingPoints:GetChildren()) do
-					if spot:IsA("Model") then hasSpot = true; break end
-				end
+				for _, spot in ipairs(fishingPoints:GetChildren()) do if spot:IsA("Model") then hasSpot = true; break end end
 				if hasInvStore and hasShopStore and hasSpot then logStage("FishingSystems(Stores+Spots)", sStart); return true end
-				if os.clock() - lastLog >= 5 then
-					lastLog = os.clock()
-					print("[ready gate] invStore:", hasInvStore, "| shopStore:", hasShopStore, "| spots:", hasSpot, "| +" .. elapsedFromRun())
-				end
+				if os.clock() - lastLog >= 5 then lastLog = os.clock(); print("[ready gate] invStore:", hasInvStore, "| shopStore:", hasShopStore, "| spots:", hasSpot, "| +" .. elapsedFromRun()) end
 				task.wait(0.35)
 			end
 			return false
@@ -2183,11 +2295,8 @@ task.spawn(function()
 			local prompt: ProximityPrompt? = (shopPrompt and shopPrompt:IsA("ProximityPrompt")) and shopPrompt or nil
 			local targetPos: Vector3? = nil
 			local arriveRadius = config.sellArriveDistance
-
 			if fishShop and not prompt then
-				for _, d in ipairs(fishShop:GetDescendants()) do
-					if d:IsA("ProximityPrompt") then prompt = d; break end
-				end
+				for _, d in ipairs(fishShop:GetDescendants()) do if d:IsA("ProximityPrompt") then prompt = d; break end end
 			end
 			if prompt and prompt.Parent then
 				local parent = prompt.Parent
@@ -2200,14 +2309,11 @@ task.spawn(function()
 				arriveRadius = math.clamp((tonumber(prompt.MaxActivationDistance) or 10) - 2, 3, 9)
 			end
 			if not targetPos and shopNpc then
-				if shopNpc:IsA("Model") then
-					local ok, piv = pcall(function() return shopNpc:GetPivot() end)
-					if ok and piv then targetPos = piv.Position end
+				if shopNpc:IsA("Model") then local ok, piv = pcall(function() return shopNpc:GetPivot() end); if ok and piv then targetPos = piv.Position end
 				elseif shopNpc:IsA("BasePart") then targetPos = shopNpc.Position end
 			end
 			if not targetPos and fishShop and fishShop:IsA("Model") then
-				local ok, piv = pcall(function() return fishShop:GetPivot() end)
-				if ok and piv then targetPos = piv.Position end
+				local ok, piv = pcall(function() return fishShop:GetPivot() end); if ok and piv then targetPos = piv.Position end
 			end
 			return prompt, targetPos, arriveRadius
 		end
@@ -2216,18 +2322,13 @@ task.spawn(function()
 			local path, pathCharacter, pathConns = nil, nil, {}
 			local function clearPathConns() for _, c in ipairs(pathConns) do pcall(function() c:Disconnect() end) end; table.clear(pathConns) end
 			local function destroyPath() clearPathConns(); if path then pcall(function() path:Destroy() end); path = nil end; pathCharacter = nil end
-			local function stopPath(currentPath)
-				local target = currentPath or path
-				if target and target.Status == SimplePath.StatusType.Active then pcall(function() target:Stop() end) end
-			end
+			local function stopPath(currentPath) local target = currentPath or path; if target and target.Status == SimplePath.StatusType.Active then pcall(function() target:Stop() end) end end
 			local function getPath()
 				local character, humanoid, root = getCharacter()
 				if pathCharacter ~= character then
 					destroyPath(); pathCharacter = character
 					path = SimplePath.new(character, { AgentRadius = 2, AgentHeight = 5, AgentCanJump = true, AgentCanClimb = true, WaypointSpacing = 4 }, { TIME_VARIANCE = 0.07, COMPARISON_CHECKS = 2, JUMP_WHEN_STUCK = true })
-					table.insert(pathConns, path.Error:Connect(function(errorType)
-						if errorType == SimplePath.ErrorType.AgentStuck then humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end
-					end))
+					table.insert(pathConns, path.Error:Connect(function(errorType) if errorType == SimplePath.ErrorType.AgentStuck then humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end end))
 					table.insert(pathConns, path.Blocked:Connect(function() humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping) end))
 				end
 				return path, character, humanoid, root
@@ -2244,10 +2345,7 @@ task.spawn(function()
 					local now = os.clock(); local dt = now - lastTick; lastTick = now
 					if not ok then humanoid.Jump = true end
 					if (root.Position - lastPosition).Magnitude < 0.12 then stuckFor += dt else stuckFor = 0 end
-					if stuckFor >= config.stuckTime then
-						humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping); task.wait(0.15)
-						pcall(function() currentPath:Run(goal) end); stuckFor = 0
-					end
+					if stuckFor >= config.stuckTime then humanoid.Jump = true; humanoid:ChangeState(Enum.HumanoidStateType.Jumping); task.wait(0.15); pcall(function() currentPath:Run(goal) end); stuckFor = 0 end
 					lastPosition = root.Position
 				end
 				stopPath(currentPath); return false, "stopped"
@@ -2293,13 +2391,9 @@ task.spawn(function()
 
 		local function getButtonLabelText(btn: Instance): string
 			local parts = {}
-			if btn:IsA("TextButton") or btn:IsA("TextLabel") then
-				local t = normalizeUiText(btn.Text); if t ~= "" then table.insert(parts, t) end
-			end
+			if btn:IsA("TextButton") or btn:IsA("TextLabel") then local t = normalizeUiText(btn.Text); if t ~= "" then table.insert(parts, t) end end
 			for _, desc in ipairs(btn:GetDescendants()) do
-				if desc:IsA("TextLabel") or desc:IsA("TextButton") then
-					local t = normalizeUiText(desc.Text); if t ~= "" then table.insert(parts, t) end
-				end
+				if desc:IsA("TextLabel") or desc:IsA("TextButton") then local t = normalizeUiText(desc.Text); if t ~= "" then table.insert(parts, t) end end
 			end
 			return table.concat(parts, " ")
 		end
@@ -2307,12 +2401,10 @@ task.spawn(function()
 		local function pressConfirmKey()
 			if not hasActorVim then return false end
 			local hold = 0.05
-			local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
-			task.wait(hold)
+			local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end); task.wait(hold)
 			local ok2 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
 			if ok1 and ok2 then return true end
-			local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end)
-			task.wait(hold)
+			local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end); task.wait(hold)
 			local ok4 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.ButtonA, false, game) end)
 			return ok3 and ok4
 		end
@@ -2328,10 +2420,7 @@ task.spawn(function()
 
 		local function waitUntilTimeout(callback, rate, timeoutSec: number?)
 			local deadline = os.clock() + (timeoutSec or config.sellStepTimeout)
-			repeat
-				if callback() then return true end
-				task.wait(rate or 0.05)
-			until (not running()) or (os.clock() >= deadline)
+			repeat if callback() then return true end; task.wait(rate or 0.05) until (not running()) or (os.clock() >= deadline)
 			return callback()
 		end
 
@@ -2353,8 +2442,7 @@ task.spawn(function()
 				if not snap or not snap.isMinigameMode or not snap.isMinigameStarted or snap.isResultMode then return end
 				local x, y = getReelEdgeCoords()
 				if hasActorVim then
-					local okDown = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1) end)
-					task.wait(config.holdSec)
+					local okDown = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1) end); task.wait(config.holdSec)
 					local okUp = pcall(function() vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1) end)
 					if okDown and okUp then return end
 				end
@@ -2396,15 +2484,10 @@ task.spawn(function()
 					local width = math.max(snap.successWidth, 0.05)
 					local leftTarget = math.clamp(snap.successPosition + (width * config.leftBias), 0, 1)
 					local stopThreshold = leftTarget + config.leftStopLead
-					local current = snap.fishProgress
-					if current >= stopThreshold then
-						setMiniActive(false); task.wait(rng:NextNumber(config.stopHoldMin, config.stopHoldMax)); continue
-					end
+					if snap.fishProgress >= stopThreshold then setMiniActive(false); task.wait(rng:NextNumber(config.stopHoldMin, config.stopHoldMax)); continue end
 					setMiniActive(true); pcall(onReelInput, snap); taps += 1
-					local gap = leftTarget - current
-					if gap > 0.14 then task.wait(config.minTapDelay)
-					elseif gap < 0.04 then task.wait(config.maxTapDelay)
-					else task.wait(rng:NextNumber(config.minTapDelay, config.maxTapDelay)) end
+					local gap = leftTarget - snap.fishProgress
+					if gap > 0.14 then task.wait(config.minTapDelay) elseif gap < 0.04 then task.wait(config.maxTapDelay) else task.wait(rng:NextNumber(config.minTapDelay, config.maxTapDelay)) end
 				end
 				setMiniActive(false)
 				if config.debugSnapshots then print("[minigame] taps:", taps) end
@@ -2418,186 +2501,108 @@ task.spawn(function()
 		local reelInput = createReelInput()
 		onCleanup(pathCtrl.destroy)
 
-		local lastResetRequestClock = 0
-		local function requestGameReset()
-			if GlobalPacket and GlobalPacket.ResetCharacter and type(GlobalPacket.ResetCharacter.send) == "function" then
-				local ok, err = pcall(function() GlobalPacket.ResetCharacter.send() end)
-				if not ok then warn("[auto fish] ResetCharacter.send failed:", err) end
-				return ok
-			end
-			local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-			if hum then hum.Health = 0; return true end
-			return false
-		end
-
-		local function tryResetCharacterForDistance(goal: Vector3, reason: string?): boolean
-			if not running() or isSelling then return false end
-			local oldChar, humanoid, root = getCharacter()
-			if not root or not root.Parent or humanoid.Health <= 0 then return false end
-			local dist = (root.Position - goal).Magnitude
-			if dist <= config.spotResetDistance then return false end
-			local nowServer = workspace:GetServerTimeNow()
-			if resetCooldownUntil > nowServer or (os.clock() - lastResetRequestClock < 4) then return false end
-			lastResetRequestClock = os.clock()
-			pathCtrl.stop(); setMiniActive(false)
-			warn("[auto fish] distance exceeded reset threshold:", math.floor(dist), "| reason:", reason or "spot")
-			if requestGameReset() then
-				local deadline = os.clock() + 2
-				while running() and os.clock() < deadline do
-					local curChar = player.Character
-					if curChar and curChar ~= oldChar and curChar.Parent then
-						local curHum = curChar:FindFirstChildOfClass("Humanoid")
-						local curRoot = curChar:FindFirstChild("HumanoidRootPart") :: BasePart?
-						if curHum and curRoot and curHum.Health > 0 then break end
-					end
-					task.wait(0.08)
-				end
-				return true
-			end
-			return false
-		end
-
 		local cachedDialogChoices: Instance? = nil
-
 		local function getDialogChoicesFolder(): Instance?
-			if cachedDialogChoices and cachedDialogChoices.Parent then
-				return cachedDialogChoices
-			end
+			if cachedDialogChoices and cachedDialogChoices.Parent then return cachedDialogChoices end
 			local pGui = player:FindFirstChildOfClass("PlayerGui")
-			if not pGui then return nil end
-			local mainInterface = pGui:FindFirstChild("MainInterface")
-			local dialog = mainInterface and mainInterface:FindFirstChild("Dialog")
+			local dialog = pGui and pGui:FindFirstChild("MainInterface") and pGui.MainInterface:FindFirstChild("Dialog")
 			local choices = dialog and dialog:FindFirstChild("Choices")
-			if choices then
-				cachedDialogChoices = choices
-			end
+			if choices then cachedDialogChoices = choices end
 			return choices
 		end
-
 		local function findSellFishChoice(): GuiButton?
 			local choices = getDialogChoicesFolder()
 			if not choices then return nil end
 			for _, child in ipairs(choices:GetChildren()) do
 				if child:IsA("GuiButton") and child.Visible then
 					local label = normalizeUiText(getButtonLabelText(child))
-					if label:find("sell fish", 1, true) or label:find("sell", 1, true) then
-						return child
-					end
+					if label:find("sell fish", 1, true) or label:find("sell", 1, true) then return child end
 				end
 			end
 			return nil
 		end
-
 		local function getQuadObject(ref)
 			if typeof(ref) == "Instance" and ref:IsA("GuiObject") then return ref end
 			if type(ref) == "table" and typeof(ref.__object) == "Instance" and ref.__object:IsA("GuiObject") then return ref.__object end
 			return nil
 		end
-
 		local function findButtonInRoot(root: Instance?, names: { string }): GuiObject?
 			if not root then return nil end
 			for _, target in ipairs(names) do
 				local low = normalizeUiText(target)
 				for _, desc in ipairs(root:GetDescendants()) do
 					if desc:IsA("GuiButton") and desc.Visible then
-						local nameNorm = normalizeUiText(desc.Name)
-						local labelNorm = getButtonLabelText(desc)
+						local nameNorm, labelNorm = normalizeUiText(desc.Name), getButtonLabelText(desc)
 						if (labelNorm ~= "" and labelNorm:find(low, 1, true)) or nameNorm:find(low, 1, true) then return desc end
 					end
 				end
 			end
 			return nil
 		end
-
 		local function findButtonByNameOrText(names: { string }): GuiObject?
-			local found = findButtonInRoot(getQuadObject(FishingShopUI and FishingShopUI.Window), names)
-			if found then return found end
-			return findButtonInRoot(player:FindFirstChildOfClass("PlayerGui"), names)
+			return findButtonInRoot(getQuadObject(FishingShopUI and FishingShopUI.Window), names) or findButtonInRoot(player:FindFirstChildOfClass("PlayerGui"), names)
 		end
-
 		local function findFirstSelectableInSellGrid(): GuiObject?
 			local grid = FishingShopUI and FishingShopUI.Store and getQuadObject(FishingShopUI.Store.SellGrid)
 			if not grid then return nil end
-			for _, desc in ipairs(grid:GetDescendants()) do
-				if desc:IsA("GuiButton") and desc.Visible then return desc end
-			end
+			for _, desc in ipairs(grid:GetDescendants()) do if desc:IsA("GuiButton") and desc.Visible then return desc end end
 			return nil
 		end
-
 		local function isCancelLikeButton(labelText: string, nameText: string): boolean
 			for _, bad in ipairs({ "cancel", "close", "exit", "no", "decline", "dismiss", "back" }) do
 				if labelText:find(bad, 1, true) or nameText:find(bad, 1, true) then return true end
 			end
 			return labelText == "x" or nameText == "x"
 		end
-
 		local function findConfirmYesButton(): GuiObject?
 			local frame = FishingShopUI and FishingShopUI.Store and getQuadObject(FishingShopUI.Store.sellConfirmFrame)
 			if frame then
 				for _, desc in ipairs(frame:GetDescendants()) do
 					if desc:IsA("GuiButton") and desc.Visible then
 						local label, name = getButtonLabelText(desc), normalizeUiText(desc.Name)
-						if not isCancelLikeButton(label, name) and (label == "sell" or label:find("sell", 1, true) or label:find("confirm", 1, true) or label:find("yes", 1, true)) then
-							return desc
-						end
+						if not isCancelLikeButton(label, name) and (label == "sell" or label:find("sell", 1, true) or label:find("confirm", 1, true) or label:find("yes", 1, true)) then return desc end
 					end
 				end
 				local fallback = nil
 				for _, desc in ipairs(frame:GetDescendants()) do
-					if desc:IsA("GuiButton") and desc.Visible and not isCancelLikeButton(getButtonLabelText(desc), normalizeUiText(desc.Name)) then
-						fallback = desc
-					end
+					if desc:IsA("GuiButton") and desc.Visible and not isCancelLikeButton(getButtonLabelText(desc), normalizeUiText(desc.Name)) then fallback = desc end
 				end
 				if fallback then return fallback end
 			end
 			return findButtonByNameOrText(config.confirmButtonNames)
 		end
-
 		local function isShopOpen(): boolean
 			if not FishingShopUI or not FishingShopUI.Window then return false end
 			local ok, vis = pcall(function() return FishingShopUI.Window.Visible == true end)
 			return ok and vis
 		end
-
 		local function openShopViaChoices(prompt: ProximityPrompt?): boolean
 			if not FishingShopUI or not FishingShopUI.Window then return false end
 			waitForCutsceneAndUiReady(config.cutsceneMaxWait)
-			if isShopOpen() then
-				pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
-				return true
-			end
-
+			if isShopOpen() then pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end); return true end
 			for attempt = 1, 3 do
 				if not running() then return false end
 				player:SetAttribute(attrLastActivity, "Selling:OpenShop#" .. tostring(attempt))
 				waitForCutsceneAndUiReady(config.cutsceneMaxWait)
-
 				if prompt and prompt:IsA("ProximityPrompt") then
 					pcall(function()
 						if type(fireproximityprompt) == "function" then fireproximityprompt(prompt)
 						else prompt:InputHoldBegin(); task.wait(math.max(prompt.HoldDuration, 0.08)); prompt:InputHoldEnd() end
 					end)
 				end
-
 				waitUntilTimeout(function() return findSellFishChoice() ~= nil or isShopOpen() end, 0.08, 4)
-				if isShopOpen() then
-					pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
-					return true
-				end
-
+				if isShopOpen() then pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end); return true end
 				local choiceBtn = findSellFishChoice()
-				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then
-					focusAndPress(choiceBtn)
-				end
-
-				local opened = waitUntilTimeout(isShopOpen, 0.1, 4)
-				if opened then
-					pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end)
-					return true
-				end
+				if typeof(choiceBtn) == "Instance" and choiceBtn:IsA("GuiObject") then focusAndPress(choiceBtn) end
+				if waitUntilTimeout(isShopOpen, 0.1, 4) then pcall(function() if FishingShopUI.Store then FishingShopUI.Store.IsBuyPage = false end end); return true end
 			end
-			warn("[auto sell] shop didn't open (check Sell Fish TextButton / prompt)")
 			return false
+		end
+		local function closeShopSafely()
+			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
+			if closeBtn then focusAndPress(closeBtn) end
+			pcall(function() GuiService.SelectedObject = nil end)
+			pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
 		end
 
 		local function shouldAutoSell(ignoreCooldown: boolean?)
@@ -2613,153 +2618,50 @@ task.spawn(function()
 			return false, nil
 		end
 
-		local function closeShopSafely()
-			local closeBtn = findButtonByNameOrText(config.closeButtonNames)
-			if closeBtn then focusAndPress(closeBtn) end
-			pcall(function() GuiService.SelectedObject = nil end)
-			pcall(function() if FishingShopUI and FishingShopUI.Window then FishingShopUI.Window.Visible = false end end)
-		end
-
 		local function runSellAttempt(reason: string?, attemptIdx: number): (boolean, boolean)
-			local step = "init"
-			local soldAny = false
-
+			local step, soldAny = "init", false
 			local okExec, errExec = pcall(function()
-				step = "cutscene_check"
-				waitForCutsceneAndUiReady(config.cutsceneMaxWait)
-
-				step = "walk"
-				player:SetAttribute(attrLastActivity, "Selling:Walk#" .. tostring(attemptIdx))
+				step = "cutscene_check"; waitForCutsceneAndUiReady(config.cutsceneMaxWait)
+				step = "walk"; player:SetAttribute(attrLastActivity, "Selling:Walk#" .. tostring(attemptIdx))
 				local _, _, root = getCharacter()
 				local prompt, shopPos, arriveRadius = findShopPromptAndPos()
 				if shopPos and (root.Position - shopPos).Magnitude > arriveRadius then
 					local okWalk = pathCtrl.walkTo(shopPos, math.max(2.5, arriveRadius - 1), function() return not running() end)
 					_, _, root = getCharacter()
-					if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then
-						error("walk_failed")
-					end
+					if not okWalk and (root.Position - shopPos).Magnitude > (arriveRadius + 8) then error("walk_failed") end
 				end
-
-				step = "open_shop"
-				if not openShopViaChoices(prompt) then
-					error("open_shop_failed")
-				end
-
-				local store = FishingShopUI.Store
-				local noProgressStreak = 0
-				local maxSellRetries = 5
+				step = "open_shop"; if not openShopViaChoices(prompt) then error("open_shop_failed") end
+				local store, noProgressStreak, maxSellRetries = FishingShopUI.Store, 0, 5
 				waitUntilTimeout(function() return findFirstSelectableInSellGrid() ~= nil or not isShopOpen() end, 0.1, 4)
-
 				for round = 1, config.maxSellRounds do
 					if not running() then break end
-
-					if isAuraCutsceneHidden() then
-						step = "cutscene_mid_sell"
-						player:SetAttribute(attrLastActivity, "Selling:CutsceneWait")
-						waitForCutsceneAndUiReady(config.cutsceneMaxWait)
-					end
-
+					if isAuraCutsceneHidden() then step = "cutscene_mid_sell"; waitForCutsceneAndUiReady(config.cutsceneMaxWait) end
 					if not isShopOpen() then
 						step = "reopen_shop"
-						if not openShopViaChoices(prompt) then
-							noProgressStreak += 1
-							if noProgressStreak >= maxSellRetries then break end
-							continue
-						end
+						if not openShopViaChoices(prompt) then noProgressStreak += 1; if noProgressStreak >= maxSellRetries then break end; continue end
 					end
-
 					local beforeCount = getBagStats()
 					local gridItem = findFirstSelectableInSellGrid()
-					if beforeCount <= 0 and not gridItem then
-						break
-					end
-
-					step = "select_item"
-					player:SetAttribute(attrLastActivity, string.format("Selling:Round%d", round))
-					if gridItem then
-						focusAndPress(gridItem)
-						task.wait(0.35)
-					end
-
+					if beforeCount <= 0 and not gridItem then break end
+					step = "select_item"; player:SetAttribute(attrLastActivity, string.format("Selling:Round%d", round))
+					if gridItem then focusAndPress(gridItem); task.wait(0.35) end
 					step = "sell_all"
 					local sellAllGui = getQuadObject(store and store.SellAllButton) or findButtonByNameOrText(config.sellAllButtonNames)
-					if not sellAllGui then
-						noProgressStreak += 1
-						if noProgressStreak >= maxSellRetries then
-							pcall(function() GuiService.SelectedObject = nil end)
-							closeShopSafely()
-							openShopViaChoices(prompt)
-							task.wait(0.5)
-						end
-						if noProgressStreak >= (maxSellRetries * 2) then break end
-						continue
-					end
-
+					if not sellAllGui then noProgressStreak += 1; if noProgressStreak >= (maxSellRetries * 2) then break end; continue end
 					focusAndPress(sellAllGui)
-
 					step = "confirm"
-					local confirmShown = waitUntilTimeout(function()
-						local ok, tr = pcall(function() return tonumber(store and store.sellConfirmTransparency) or 1 end)
-						return ok and tr < 1
-					end, 0.08, 2.5)
-					if confirmShown then
-						local yesBtn = findConfirmYesButton()
-						if yesBtn then focusAndPress(yesBtn) end
-					end
-
+					local confirmShown = waitUntilTimeout(function() local ok, tr = pcall(function() return tonumber(store and store.sellConfirmTransparency) or 1 end); return ok and tr < 1 end, 0.08, 2.5)
+					if confirmShown then local yesBtn = findConfirmYesButton(); if yesBtn then focusAndPress(yesBtn) end end
 					step = "verify_bag"
-					local decreased = waitUntilTimeout(function()
-						local curCount = getBagStats()
-						return curCount < beforeCount
-					end, 0.15, 2.5)
-
-					if decreased then
-						soldAny = true
-						noProgressStreak = 0
-					else
-						noProgressStreak += 1
-						pcall(function() GuiService.SelectedObject = nil end)
-						if not confirmShown then
-							focusAndPress(sellAllGui)
-							local retryDecreased = waitUntilTimeout(function()
-								local curCount = getBagStats()
-								return curCount < beforeCount
-							end, 0.15, 2.0)
-							if retryDecreased then
-								soldAny = true
-								noProgressStreak = 0
-								continue
-							end
-						end
-						warn("[auto sell] retry after no bag decrease:", beforeCount, "->", getBagStats(), "| step:", step, "| streak:", noProgressStreak, "| reason:", reason or "auto")
-						if noProgressStreak % maxSellRetries == 0 then
-							closeShopSafely()
-							task.wait(0.4)
-							openShopViaChoices(prompt)
-						end
-					end
-
-					if noProgressStreak >= (maxSellRetries * 3) then
-						break
-					end
+					local decreased = waitUntilTimeout(function() return getBagStats() < beforeCount end, 0.15, 2.5)
+					if decreased then soldAny = true; noProgressStreak = 0 else noProgressStreak += 1; if noProgressStreak >= (maxSellRetries * 3) then break end end
 				end
-
-				step = "close"
-				closeShopSafely()
+				step = "close"; closeShopSafely()
 			end)
-
-			if not okExec then
-				warn("[auto sell] attempt", attemptIdx, "failed at step:", step, "| err:", errExec, "| reason:", reason or "auto")
-				closeShopSafely()
-				return false, soldAny
-			end
-
+			if not okExec then warn("[auto sell] attempt", attemptIdx, "failed at step:", step, "| err:", errExec); closeShopSafely(); return false, soldAny end
 			local remainCount, remainCap = getBagStats()
 			local limit = getEffectiveLimit(remainCap)
-			local stillOverLimit = (remainCap > 0 and remainCount >= remainCap) or (limit > 0 and remainCount >= limit)
-			if stillOverLimit and not soldAny then
-				return false, false
-			end
+			if ((remainCap > 0 and remainCount >= remainCap) or (limit > 0 and remainCount >= limit)) and not soldAny then return false, false end
 			return true, soldAny
 		end
 
@@ -2769,36 +2671,32 @@ task.spawn(function()
 			local snap = FishAdapter.read(FishUI)
 			if snap.isFishing or snap.isMinigameMode or snap.isResultMode then return false end
 
+			local startCount, startCap = getBagStats()
 			setSellingState(true)
 			lastSellAttempt = os.clock()
 			pathCtrl.stop()
+			emitSellEvent("started", reason or "auto", startCount, startCount, startCap)
 
-			local finalSold = false
-			local finalOk = false
-
+			local finalSold, finalOk = false, false
 			for attempt = 1, config.maxSellAttempts do
 				if not running() then break end
 				local okAttempt, soldAttempt = runSellAttempt(reason, attempt)
 				if soldAttempt then finalSold = true end
-				if okAttempt then
-					finalOk = true
-					break
-				end
-				if attempt < config.maxSellAttempts then
-					player:SetAttribute(attrLastActivity, "Selling:Retry#" .. tostring(attempt + 1))
-					task.wait(1.0)
-				end
+				if okAttempt then finalOk = true; break end
+				if attempt < config.maxSellAttempts then task.wait(1.0) end
 			end
 
 			closeShopSafely()
 			setSellingState(false)
-			getBagStats()
+			local endCount, endCap = getBagStats()
 
 			if finalOk or finalSold then
 				sellFailedStreak = 0
+				emitSellEvent("completed", reason or "auto", startCount, endCount, endCap)
+				player:SetAttribute(attrStatsWebhookReq, (tonumber(player:GetAttribute(attrStatsWebhookReq)) or 0) + 1)
 			else
 				sellFailedStreak += 1
-				warn("[auto sell] cycle incomplete, backoff streak:", sellFailedStreak, "| reason:", reason or "auto")
+				emitSellEvent("failed", reason or "auto", startCount, endCount, endCap)
 			end
 			return finalSold or finalOk
 		end
@@ -2808,25 +2706,18 @@ task.spawn(function()
 			if not spot or not spot:IsA("Model") then return nil end
 			local ok, piv = pcall(function() return spot:GetPivot() end)
 			if not ok or not piv then return nil end
-			local p = piv.Position
-			return string.format("%.1f,%.1f,%.1f", p.X, p.Y, p.Z)
+			return string.format("%.1f,%.1f,%.1f", piv.Position.X, piv.Position.Y, piv.Position.Z)
 		end
 		local function isSpotBlacklisted(spot: Instance?)
-			local key = getSpotBlackKey(spot)
-			if not key then return false end
-			local exp = spotBlacklist[key]
-			if not exp then return false end
+			local key = getSpotBlackKey(spot); if not key then return false end
+			local exp = spotBlacklist[key]; if not exp then return false end
 			if os.clock() >= exp then spotBlacklist[key] = nil; return false end
 			return true
 		end
-		local function blacklistSpot(spot: Instance?, ttl)
-			local key = getSpotBlackKey(spot)
-			if key then spotBlacklist[key] = os.clock() + (ttl or config.spotBlacklistTtl) end
-		end
+		local function blacklistSpot(spot: Instance?, ttl) local key = getSpotBlackKey(spot); if key then spotBlacklist[key] = os.clock() + (ttl or config.spotBlacklistTtl) end end
 		local function isSpotUsable(spot, ignoreBlacklist: boolean?)
 			if not spot or not spot.Parent or spot:GetAttribute("occupied") == true then return false end
-			if ignoreBlacklist then return true end
-			return not isSpotBlacklisted(spot)
+			return ignoreBlacklist or (not isSpotBlacklisted(spot))
 		end
 		local function findNearestSpotToPosition(pos: Vector3, maxRadius: number): (Model?, number)
 			local closest, closestDist = nil, math.huge
@@ -2841,17 +2732,9 @@ task.spawn(function()
 			end
 			return closest, closestDist
 		end
-		local function findSpotBySavedEntry(entry): Model?
-			if type(entry) ~= "table" then return nil end
-			local targetPos = Vector3.new(entry.x, entry.y, entry.z)
-			local nearest = findNearestSpotToPosition(targetPos, config.savedSpotMatchRadius)
-			if nearest then return nearest end
-			return findNearestSpotToPosition(targetPos, math.huge)
-		end
 		local function getPreferredSpot(rootPos: Vector3): Model?
 			local savedEntries = decodeSavedSpots(player:GetAttribute(attrSavedSpots))
 			local selectedKey = tostring(player:GetAttribute(attrSelectedSpot) or AUTO_SPOT_LABEL)
-
 			if selectedKey ~= "" and selectedKey ~= AUTO_SPOT_LABEL then
 				local sx, sy, sz = parsePosKeyActor(selectedKey)
 				if sx and sy and sz then
@@ -2859,16 +2742,10 @@ task.spawn(function()
 					if chosenSpot and isSpotUsable(chosenSpot, true) then return chosenSpot end
 				end
 			end
-
 			for _, entry in ipairs(savedEntries) do
 				local savedSpot = findNearestSpotToPosition(Vector3.new(entry.x, entry.y, entry.z), config.savedSpotMatchRadius)
 				if savedSpot and isSpotUsable(savedSpot, false) then return savedSpot end
 			end
-			for _, entry in ipairs(savedEntries) do
-				local savedSpot = findNearestSpotToPosition(Vector3.new(entry.x, entry.y, entry.z), config.savedSpotMatchRadius)
-				if savedSpot and isSpotUsable(savedSpot, true) then return savedSpot end
-			end
-
 			local closest, closestDist = nil, math.huge
 			for _, spot in ipairs(fishingPoints:GetChildren()) do
 				if spot:IsA("Model") and isSpotUsable(spot, false) then
@@ -2892,11 +2769,11 @@ task.spawn(function()
 			local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart") :: BasePart?
 			scanResultSeq += 1
 			if not root or not root.Parent then
-				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "Character not found to check position."); player:SetAttribute(attrScanSeq, scanResultSeq); return
+				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanMsg, "Character not found."); player:SetAttribute(attrScanSeq, scanResultSeq); return
 			end
 			local spot, dist = findNearestSpotToPosition(root.Position, config.spotScanRadius)
 			if not spot then
-				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanSpotId, ""); player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs."); player:SetAttribute(attrScanSeq, scanResultSeq); return
+				player:SetAttribute(attrScanOk, false); player:SetAttribute(attrScanMsg, "No fishing spot found within 20 studs."); player:SetAttribute(attrScanSeq, scanResultSeq); return
 			end
 			local pivotPos = spot:GetPivot().Position
 			player:SetAttribute(attrScanOk, true)
@@ -2912,37 +2789,23 @@ task.spawn(function()
 		getCharacter()
 		waitForFishingSystemsReadyNoTimeout()
 
-		do
-			local savedEntries = decodeSavedSpots(player:GetAttribute(attrSavedSpots))
-			if #savedEntries > 0 then
-				local waitStart = os.clock()
-				while running() and (os.clock() - waitStart) < 10 do
-					if findSpotBySavedEntry(savedEntries[1]) then break end
-					task.wait(0.35)
-				end
-			end
-		end
-
 		local currentSpot: Model? = nil
 		local spotDirty = false
 		track(player:GetAttributeChangedSignal(attrSelectedSpot):Connect(function() spotDirty = true; pathCtrl.stop() end))
 		track(player:GetAttributeChangedSignal(attrSavedSpots):Connect(function() spotDirty = true; pathCtrl.stop() end))
-		track(player:GetAttributeChangedSignal(attrEnabled):Connect(function()
-			if isEnabled() then spotDirty = true else pathCtrl.stop(); player:SetAttribute(attrLastActivity, "Paused") end
-		end))
+		track(player:GetAttributeChangedSignal(attrEnabled):Connect(function() if isEnabled() then spotDirty = true else pathCtrl.stop(); player:SetAttribute(attrLastActivity, "Paused") end end))
 
 		local catches, failures, consecutiveFailures = 0, 0, 0
+		local totalCaught = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalCaught)) or 0))
+		local totalFail = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalFail)) or 0))
 		player:SetAttribute(attrCatchStats, "Caught: 0 | Fail: 0")
 		logStage("ReadyToStart")
 
 		do
-			local initCount, initCap = getBagStats()
-			print("[startup bag]", initCount .. "/" .. initCap, "| limit:", config.bagMaxLimit)
 			local needStartupSell, startupReason = shouldAutoSell(true)
 			if needStartupSell and running() then
-				local okRun, err = pcall(runSellAllCycle, startupReason)
+				pcall(runSellAllCycle, startupReason)
 				setSellingState(false)
-				if not okRun then warn("[auto sell] startup error:", err) end
 			end
 		end
 
@@ -2950,9 +2813,8 @@ task.spawn(function()
 			if not isEnabled() then setMiniActive(false); player:SetAttribute(attrLastActivity, "Paused"); task.wait(0.25); continue end
 			local needSell, sellReason = shouldAutoSell(false)
 			if needSell then
-				local okRun, soldOrErr = pcall(runSellAllCycle, sellReason)
+				pcall(runSellAllCycle, sellReason)
 				setSellingState(false)
-				if not okRun then warn("[auto sell] runtime error:", soldOrErr) end
 				dismissResultIfStuck(); task.wait(0.25); continue
 			end
 			local _, _, root = getCharacter()
@@ -2961,7 +2823,6 @@ task.spawn(function()
 			local spot = currentSpot :: Model
 			local spotId = spot:GetAttribute("spotId")
 			local goal = spot:GetPivot().Position
-			if tryResetCharacterForDistance(goal, "spot_distance") then currentSpot = nil; continue end
 			if (root.Position - goal).Magnitude > config.spotLeashDistance then
 				player:SetAttribute(attrLastActivity, "Walking to Spot")
 				local ok, reason = pathCtrl.walkTo(goal, config.arriveDistance, function() return spotDirty or not isSpotUsable(spot, true) or forceSellPending end)
@@ -2969,8 +2830,6 @@ task.spawn(function()
 				if not ok then if reason == "invalid" then blacklistSpot(spot, 8); currentSpot = nil end; task.wait(0.35); continue end
 			end
 			waitUntilNoTimeout(function() return FishAdapter.read(FishUI).visible end, 0.1)
-			_, _, root = getCharacter()
-			if not FishAdapter.read(FishUI).visible or not isSpotUsable(spot, true) then blacklistSpot(spot, 8); currentSpot = nil; task.wait(0.35); continue end
 			local preSnap = FishAdapter.read(FishUI)
 			if preSnap.isResultMode then dismissResultIfStuck(); task.wait(config.betweenCasts); continue end
 			if preSnap.isFishing or preSnap.isMinigameMode then task.wait(0.35); continue end
@@ -2984,12 +2843,19 @@ task.spawn(function()
 			waitUntilNoTimeout(function() local s = FishAdapter.read(FishUI); return s.isResultMode or not s.isMinigameMode end, 0.05)
 			local result = FishAdapter.read(FishUI)
 			if result.isResultMode then
-				if result.rewardType == "Fish" then catches += 1; consecutiveFailures = 0; print("[auto fish] caught", result.rewardName, "| total", catches)
-				else failures += 1; consecutiveFailures += 1; warn("[auto fish]", result.rewardType, "| failures", failures) end
+				if result.rewardType == "Fish" then
+					catches += 1; totalCaught += 1; consecutiveFailures = 0
+				else
+					failures += 1; totalFail += 1; consecutiveFailures += 1
+				end
 				player:SetAttribute(attrCatchStats, string.format("Caught: %d | Fail: %d", catches, failures))
+				pushStatsToHost(totalCaught, totalFail)
 				getBagStats(); dismissResultIfStuck()
-			else consecutiveFailures += 1 end
-			if consecutiveFailures >= config.maxConsecutiveFailures then warn("[auto fish] backing off after repeated failures"); table.clear(spotBlacklist); currentSpot = nil; consecutiveFailures = 0; task.wait(6) end
+			else
+				failures += 1; totalFail += 1; consecutiveFailures += 1
+				pushStatsToHost(totalCaught, totalFail)
+			end
+			if consecutiveFailures >= config.maxConsecutiveFailures then table.clear(spotBlacklist); currentSpot = nil; consecutiveFailures = 0; task.wait(6) end
 			task.wait(config.betweenCasts)
 		end
 
