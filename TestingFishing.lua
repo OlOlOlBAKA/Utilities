@@ -50,8 +50,8 @@ end
 logLoadElapsed("game.Loaded")
 
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
+local TextChatService = game:GetService("TextChatService")
 local HttpService = game:GetService("HttpService")
 
 local player = Players.LocalPlayer
@@ -96,6 +96,7 @@ local attrWebhookRoleMapJson = "__FishBiomeRoleMapJson"
 local attrWebhookDebounce = "__FishBiomeWebhookDebounce"
 local attrWebhookPingJson = "__FishBiomePingJson"
 local attrWebhookTestReq = "__FishBiomeWebhookTestReq"
+local attrMerchantDetectEnabled = "__FishMerchantDetectEnabled"
 local attrBiomeCurrent = "__FishCurrentBiome"
 local attrBiomeSeq = "__FishBiomeSeq"
 local attrBiomeScanEnabled = "__FishBiomeScanEnabled"
@@ -166,6 +167,27 @@ local BIOME_THUMBNAILS = {
 	["SINGULARITY"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/SINGULARITY.png",
 	["THE RADIANT FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/THE%20RADIANT%20FOREST.png",
 	["AURORA"] = buildBiomeImageUrl("Aurora.png"),
+}
+
+local MERCHANT_DEFAULT_COLOR = 0xFFFFFF
+local MERCHANT_DEFAULT_THUMBNAIL = buildBiomeImageUrl("template.png")
+
+local MERCHANT_COLORS = {
+	["MARI"] = 0xFFFFFF,
+	["JESTER"] = 0x751FDE,
+	["RIN"] = 0xF2661B,
+}
+
+local MERCHANT_THUMBNAILS = {
+	["MARI"] = buildBiomeImageUrl("Mari.png"),
+	["JESTER"] = buildBiomeImageUrl("Jester.png"),
+	["RIN"] = buildBiomeImageUrl("Rin.png"),
+}
+
+local MERCHANT_KEYWORDS = {
+	"mari",
+	"jester",
+	"rin",
 }
 
 local PING_MODES = { "Disable", "Role", "Everyone" }
@@ -659,6 +681,7 @@ if type(player:GetAttribute(attrLastActivity)) ~= "string" then player:SetAttrib
 if player:GetAttribute(attrAutoExec) == nil then player:SetAttribute(attrAutoExec, true) end
 if player:GetAttribute(attrAutoSell) == nil then player:SetAttribute(attrAutoSell, false) end
 if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagMaxLimit, 0) end
+if player:GetAttribute(attrMerchantDetectEnabled) == nil then player:SetAttribute(attrMerchantDetectEnabled, true) end
 
 local fileSpots, fileSelected = loadSpotsFile()
 do
@@ -689,6 +712,37 @@ if type(player:GetAttribute(attrWebhookPingJson)) ~= "string" then player:SetAtt
 if type(player:GetAttribute(attrWebhookRoleMapJson)) ~= "string" then player:SetAttribute(attrWebhookRoleMapJson, encodeRoleMap({})) end
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
+
+-- Session Started Webhook (ส่งทันทีตอนรันสคริปต์)
+task.spawn(function()
+	task.wait(0.5)
+	local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if url == "" then return end
+	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local jobId = tostring(game.JobId)
+	local fields = {
+		{ name = "Player", value = string.format("%s (@%s)", player.DisplayName, player.Name), inline = true },
+		{ name = "Job ID", value = jobId ~= "" and jobId or "Studio", inline = true },
+		{ name = "AutoFish / AutoSell / AutoExec", value = string.format("%s / %s / %s",
+			player:GetAttribute(attrEnabled) == true and "ON" or "OFF",
+			player:GetAttribute(attrAutoSell) == true and "ON" or "OFF",
+			player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF"
+		), inline = false },
+	}
+	if psLink ~= "" then
+		table.insert(fields, { name = "Private Server", value = psLink, inline = false })
+	end
+	local body = HttpService:JSONEncode({
+		embeds = { {
+			title = "Session Started",
+			description = "> # Macro Session Initialized",
+			color = 0x2ECC71,
+			fields = fields,
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		} },
+	})
+	httpPostJson(url, body)
+end)
 
 local queueSignalConn = player:GetAttributeChangedSignal(attrQueueSync):Connect(function()
 	if player:GetAttribute(attrSession) ~= bridgeSession then return end
@@ -1009,6 +1063,15 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		Callback = function(text)
 			local num = tonumber(text) or 3
 			player:SetAttribute(attrWebhookDebounce, math.clamp(num, 0, 60))
+		end,
+	})
+
+	webhookTab:CreateToggle({
+		Name = "Merchant Detection",
+		CurrentValue = player:GetAttribute(attrMerchantDetectEnabled) ~= false,
+		Flag = "MerchantDetectionEnabled",
+		Callback = function(val)
+			player:SetAttribute(attrMerchantDetectEnabled, val == true)
 		end,
 	})
 
@@ -1412,6 +1475,124 @@ task.spawn(function()
 	pcall(function() testWebhookConn:Disconnect() end)
 end)
 
+-- Branch D (Independent): Merchant Detection (TextChatService)
+task.spawn(function()
+	local function isAlive(): boolean
+		return player.Parent ~= nil and player:GetAttribute(attrSession) == bridgeSession
+	end
+
+	local function getMerchantColor(tag: string): number
+		return MERCHANT_COLORS[tag] or MERCHANT_DEFAULT_COLOR
+	end
+
+	local function getMerchantThumbnail(tag: string): string
+		local raw = tostring(MERCHANT_THUMBNAILS[tag] or MERCHANT_DEFAULT_THUMBNAIL or "")
+		return raw:gsub("^%s+", ""):gsub("%s+$", "")
+	end
+
+	local function postMerchantWebhook(tag: string, text: string)
+		local url = tostring(player:GetAttribute(attrWebhookUrl) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if url == "" then return end
+
+		local fields = {
+			{ name = "Merchant", value = tag, inline = true },
+			{ name = "Session Time", value = formatSessionTime(), inline = true },
+		}
+		local ps = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if ps ~= "" then
+			table.insert(fields, { name = "Private Server", value = ps, inline = false })
+		end
+
+		local embed = {
+			title = "Merchant Detected",
+			description = "> # " .. tag .. "\n" .. text,
+			color = getMerchantColor(tag),
+			fields = fields,
+			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		}
+		local thumbUrl = getMerchantThumbnail(tag)
+		if thumbUrl ~= "" then
+			embed.thumbnail = { url = thumbUrl }
+		end
+
+		local body = HttpService:JSONEncode({
+			embeds = { embed },
+		})
+
+		task.spawn(function()
+			local ok, res = httpPostJson(url, body)
+			if not ok then
+				warn("[merchant webhook] post failed:", res)
+			end
+		end)
+	end
+
+	local function isPlayerChatMessage(msg: TextChatMessage, text: string): boolean
+		if msg.TextSource ~= nil then return true end
+		local trimmed = text:match("^%s*(.-)%s*$") or ""
+		if trimmed:match("^%[[^%]]+%]%s*:") then return true end
+		local low = trimmed:lower()
+		for _, plr in ipairs(Players:GetPlayers()) do
+			local u = plr.Name:lower():gsub("(%W)", "%%%1")
+			local d = plr.DisplayName:lower():gsub("(%W)", "%%%1")
+			if low:match("^" .. u .. "%s*:") or low:match("^" .. d .. "%s*:") then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function matchMerchantMessage(text: string): string?
+		local low = text:lower()
+		if low:find("has found", 1, true) then return nil end
+		for _, kw in ipairs(MERCHANT_KEYWORDS) do
+			if low:find(kw, 1, true) then
+				return kw:upper()
+			end
+		end
+		return nil
+	end
+
+	local seenMerchant = {}
+	local lastSweep = os.clock()
+
+	local function dedupeMerchant(key: string, ttl: number): boolean
+		local now = os.clock()
+		if now - lastSweep > 60 then
+			lastSweep = now
+			table.clear(seenMerchant)
+		end
+		local prev = seenMerchant[key]
+		if prev and (now - prev) < ttl then return false end
+		seenMerchant[key] = now
+		return true
+	end
+
+	local merchantConn = TextChatService.MessageReceived:Connect(function(msg)
+		if not isAlive() then return end
+		if player:GetAttribute(attrMerchantDetectEnabled) == false then return end
+		if (msg.TextChannel and msg.TextChannel.Name or "") ~= "Server Message" then return end
+
+		local text = tostring(msg.Text or "")
+		if text == "" or isPlayerChatMessage(msg, text) then return end
+
+		local tag = matchMerchantMessage(text)
+		if not tag then return end
+
+		local key = tag .. "|" .. text
+		if not dedupeMerchant(key, 20) then return end
+
+		print("[merchant chat]", tag, "|", text)
+		postMerchantWebhook(tag, text)
+	end)
+
+	while isAlive() do
+		task.wait(1)
+	end
+
+	pcall(function() merchantConn:Disconnect() end)
+end)
+
 -- Branch B (Independent): Host VIM Bridge
 local hostVimInput = createVimReelInput()
 local lastPulseSeen = 0
@@ -1636,7 +1817,6 @@ task.spawn(function()
 			if req ~= lastForceSellSeen then lastForceSellSeen = req; forceSellPending = true end
 		end))
 
-		-- Cutscene / UI visibility guard (e.g. aura cutscene hiding MainInterface frames)
 		local function isAuraCutsceneHidden(): boolean
 			local pGui = player:FindFirstChildOfClass("PlayerGui")
 			if not pGui then return false end
@@ -2250,7 +2430,6 @@ task.spawn(function()
 		end
 
 		local function runSellAttempt(reason: string?, attemptIdx: number): (boolean, boolean)
-			-- returns: completedCleanly, soldAny
 			local step = "init"
 			local soldAny = false
 
