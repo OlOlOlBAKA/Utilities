@@ -57,6 +57,7 @@ local Players = game:GetService("Players")
 local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local TextChatService = game:GetService("TextChatService")
 local HttpService = game:GetService("HttpService")
+local GuiService = game:GetService("GuiService")
 
 local player = Players.LocalPlayer
 if not player then
@@ -123,31 +124,51 @@ local attrSellEventJson = "__FishSellEventJson"
 local attrMerchantEventSeq = "__FishMerchantEventSeq"
 local attrMerchantEventTag = "__FishMerchantEventTag"
 
+-- Item / Auto BR & SC attributes
+local attrItemBusy = "__FishItemBusy"
+local attrItemBrEnabled = "__FishItemBrEnabled"
+local attrItemScEnabled = "__FishItemScEnabled"
+local attrItemCycleSec = "__FishItemCycleSec"
+local attrItemBetweenSec = "__FishItemBetweenSec"
+local attrItemAmount = "__FishItemAmount"
+local attrItemProtectedBiomesJson = "__FishItemProtectedBiomesJson"
+local attrItemTestReq = "__FishItemTestReq"
+
 local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
 local BIOME_LIST = {
-	"NORMAL", 
-	"WINDY", 
-	"SNOWY", 
+	"NORMAL",
+	"WINDY",
+	"SNOWY",
 	"RAINY",
 	"SAND STORM",
-	"HELL", 
+	"HELL",
 	"STARFALL",
 	"HEAVEN",
 	"LOST FOREST",
-	"CORRUPTION", 
-	"NULL", 
+	"CORRUPTION",
+	"NULL",
 	"GLITCHED",
 	"DREAMSPACE",
-	"CYBERSPACE", 
-	"SINGULARITY", 
-	"THE RADIANT FOREST", 
+	"CYBERSPACE",
+	"SINGULARITY",
+	"THE RADIANT FOREST",
 	"AURORA",
 	"BLOOD RAIN",
 	"GRAVEYARD",
 	"PUMPKIN MOON",
 	"INCINERATOR",
 	"BLAZING SUN",
+}
+
+local DEFAULT_PROTECTED_BIOMES = {
+	"GLITCHED",
+	"DREAMSPACE",
+	"CYBERSPACE",
+	"SINGULARITY",
+	"THE RADIANT FOREST",
+	"AURORA",
+	"BLOOD RAIN",
 }
 
 local EVENT_BIOMES = {
@@ -265,16 +286,8 @@ local MERCHANT_THUMBNAILS = {
 	["RIN"] = buildBiomeImageUrl("Rin.png", 1),
 }
 
-local MERCHANT_KEYWORDS = {
-	"mari",
-	"jester",
-	"rin",
-}
-
-local MERCHANT_CHANNELS = {
-	["RBXGeneral"] = true,
-}
-
+local MERCHANT_KEYWORDS = { "mari", "jester", "rin" }
+local MERCHANT_CHANNELS = { ["RBXGeneral"] = true }
 local PING_MODES = { "Disable", "Role", "Everyone" }
 
 local function normalizeBiomeName(raw: any): string?
@@ -389,6 +402,47 @@ local function extractDropdownOption(selected: any): string
 	local trimmed = item:gsub("^%s+", ""):gsub("%s+$", "")
 	if trimmed == "" or isTableRefString(trimmed) then return AUTO_SPOT_LABEL end
 	return trimmed
+end
+
+local function extractMultiBiomeSelection(selected: any): { [string]: boolean }
+	local set = {}
+	if type(selected) == "table" then
+		for k, v in pairs(selected) do
+			if type(k) == "number" then
+				local norm = normalizeBiomeName(v)
+				if norm and KNOWN_BIOMES[norm] then set[norm] = true end
+			elseif v == true then
+				local norm = normalizeBiomeName(k)
+				if norm and KNOWN_BIOMES[norm] then set[norm] = true end
+			end
+		end
+	elseif type(selected) == "string" then
+		local norm = normalizeBiomeName(selected)
+		if norm and KNOWN_BIOMES[norm] then set[norm] = true end
+	end
+	return set
+end
+
+local function decodeProtectedBiomes(raw: any): { [string]: boolean }
+	local set = {}
+	if type(raw) ~= "string" or raw == "" then
+		for _, b in ipairs(DEFAULT_PROTECTED_BIOMES) do set[b] = true end
+		return set
+	end
+	local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+	if ok and type(decoded) == "table" then
+		set = extractMultiBiomeSelection(decoded)
+	end
+	return set
+end
+
+local function encodeProtectedBiomes(set: { [string]: boolean }): string
+	local arr = {}
+	for _, b in ipairs(BIOME_LIST) do
+		if set[b] == true then table.insert(arr, b) end
+	end
+	local ok, encoded = pcall(function() return HttpService:JSONEncode(arr) end)
+	return ok and encoded or "[]"
 end
 
 local function parsePosKey(raw: any): (number?, number?, number?)
@@ -579,7 +633,7 @@ local function formatCountLines(names: { string }, counts: { [string]: number },
 	return table.concat(lines, ", ")
 end
 
--- All-Time Persistent Stats (Save ข้ามเซสชัน/ออกเกม)
+-- All-Time Persistent Stats
 local function loadPersistentStats()
 	local stats = {
 		totalCaught = 0,
@@ -632,9 +686,7 @@ local function flushRunningTime(forceSave: boolean?)
 	if delta >= 1 then
 		lastSavedRunningClock = now
 		persistentStats.totalRunningSec += math.floor(delta)
-		if forceSave then
-			savePersistentStats(persistentStats)
-		end
+		if forceSave then savePersistentStats(persistentStats) end
 	elseif forceSave then
 		savePersistentStats(persistentStats)
 	end
@@ -645,7 +697,6 @@ local function getAllTimeRunningSec(): number
 	return persistentStats.totalRunningSec + math.floor(liveDelta)
 end
 
--- Session-Only Stats (นับเฉพาะตั้งแต่ Session Started)
 local sessionStats = {
 	totalCaught = 0,
 	totalFail = 0,
@@ -706,7 +757,6 @@ local function getStatisticIntervalMinutes(): number
 	return math.clamp(tonumber(player:GetAttribute(attrStatsIntervalMin)) or 15, 1, 1440)
 end
 
--- Stats Webhook: เฉพาะตั้งแต่ Session Started (ส่งเฉพาะตอนครบ interval หรือตอนออกเกม)
 local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
 	if not isStatisticLogEnabled() then return end
 	local url = getWebhookUrlTrimmed()
@@ -748,11 +798,7 @@ local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
 		if not ok then warn("[stats webhook] post failed:", res) end
 	end
 
-	if blocking then
-		sendNow()
-	else
-		task.spawn(sendNow)
-	end
+	if blocking then sendNow() else task.spawn(sendNow) end
 end
 
 local function armHostQueueOnTeleport(enabledFlag: boolean)
@@ -796,11 +842,8 @@ local function armHostQueueOnTeleport(enabledFlag: boolean)
 	]==], AUTO_EXEC_URL)
 
 	local ok = pcall(queueFn, payload)
-	if ok then
-		print("[auto reconnect] ON (host queued for next teleport)")
-	else
-		warn("[auto reconnect] host queue_on_teleport failed")
-	end
+	if ok then print("[auto reconnect] ON (host queued for next teleport)")
+	else warn("[auto reconnect] host queue_on_teleport failed") end
 end
 
 local function getVim()
@@ -885,6 +928,7 @@ player:SetAttribute(attrActive, false)
 player:SetAttribute(attrClickX, -1)
 player:SetAttribute(attrClickY, -1)
 player:SetAttribute(attrSelling, false)
+player:SetAttribute(attrItemBusy, false)
 player:SetAttribute(attrStartEpoch, os.clock() - scriptStartClock)
 player:SetAttribute(attrQueueSync, 0)
 player:SetAttribute(attrScanReq, 0)
@@ -902,6 +946,7 @@ player:SetAttribute(attrSellEventSeq, 0)
 player:SetAttribute(attrSellEventJson, "")
 player:SetAttribute(attrMerchantEventSeq, 0)
 player:SetAttribute(attrMerchantEventTag, "")
+player:SetAttribute(attrItemTestReq, 0)
 
 if type(player:GetAttribute(attrBiomeCurrent)) ~= "string" then player:SetAttribute(attrBiomeCurrent, "NORMAL") end
 if tonumber(player:GetAttribute(attrBiomeSeq)) == nil then player:SetAttribute(attrBiomeSeq, 0) end
@@ -916,6 +961,15 @@ if player:GetAttribute(attrBagMaxLimit) == nil then player:SetAttribute(attrBagM
 if player:GetAttribute(attrMerchantDetectEnabled) == nil then player:SetAttribute(attrMerchantDetectEnabled, true) end
 if player:GetAttribute(attrStatsLogEnabled) == nil then player:SetAttribute(attrStatsLogEnabled, true) end
 if tonumber(player:GetAttribute(attrStatsIntervalMin)) == nil then player:SetAttribute(attrStatsIntervalMin, 15) end
+
+if player:GetAttribute(attrItemBrEnabled) == nil then player:SetAttribute(attrItemBrEnabled, false) end
+if player:GetAttribute(attrItemScEnabled) == nil then player:SetAttribute(attrItemScEnabled, false) end
+if tonumber(player:GetAttribute(attrItemCycleSec)) == nil then player:SetAttribute(attrItemCycleSec, 300) end
+if tonumber(player:GetAttribute(attrItemBetweenSec)) == nil then player:SetAttribute(attrItemBetweenSec, 2.5) end
+if type(player:GetAttribute(attrItemAmount)) ~= "string" or player:GetAttribute(attrItemAmount) == "" then player:SetAttribute(attrItemAmount, "1") end
+if type(player:GetAttribute(attrItemProtectedBiomesJson)) ~= "string" or player:GetAttribute(attrItemProtectedBiomesJson) == "" then
+	player:SetAttribute(attrItemProtectedBiomesJson, encodeProtectedBiomes(decodeProtectedBiomes(nil)))
+end
 
 syncStatsToAttributes()
 
@@ -948,7 +1002,7 @@ if type(player:GetAttribute(attrMerchantRoleMapJson)) ~= "string" then player:Se
 
 armHostQueueOnTeleport(player:GetAttribute(attrAutoExec) ~= false)
 
--- Session Started Webhook (รอจนกว่า URL พร้อม/ถูกตั้งค่า แล้วส่ง 1 ครั้งต่อ session)
+-- Session Started Webhook
 local sessionStartedSent = false
 local function trySendSessionStartedWebhook()
 	if sessionStartedSent then return end
@@ -956,7 +1010,6 @@ local function trySendSessionStartedWebhook()
 	if url == "" then return end
 	sessionStartedSent = true
 	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	local jobId = tostring(game.JobId)
 	local fields = {
 		{ name = "Player", value = string.format("%s (@%s)", player.DisplayName, player.Name), inline = true },
 		{ name = "Auto Reconnect", value = player:GetAttribute(attrAutoExec) ~= false and "ON" or "OFF", inline = true },
@@ -997,7 +1050,7 @@ task.spawn(function()
 	end
 end)
 
--- Periodic Statistic Log Loop (ส่งเฉพาะตาม Send Every (minute) เมื่อเปิด Enable Statistic Log)
+-- Periodic Statistic Log Loop
 task.spawn(function()
 	local lastSentClock = os.clock()
 	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
@@ -1014,7 +1067,7 @@ task.spawn(function()
 	end
 end)
 
--- Sell Event Webhook Listener (รับจาก Actor ตอนเริ่มขายและขายเสร็จ — ไม่ยิง stats webhook)
+-- Sell Event Webhook Listener
 local lastSellEventSeqSeen = tonumber(player:GetAttribute(attrSellEventSeq)) or 0
 local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect(function()
 	if player:GetAttribute(attrSession) ~= bridgeSession then return end
@@ -1039,13 +1092,9 @@ local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect
 
 	local title, desc, color = "Sell Completed", "> # Fish Sold", 0x2ECC71
 	if stage == "started" then
-		title = "Selling Started"
-		desc = "> # Heading to Fish Shop"
-		color = 0xF1C40F
+		title = "Selling Started"; desc = "> # Heading to Fish Shop"; color = 0xF1C40F
 	elseif stage == "failed" then
-		title = "Sell Incomplete"
-		desc = "> # Sell Cycle Failed"
-		color = 0xE74C3C
+		title = "Sell Incomplete"; desc = "> # Sell Cycle Failed"; color = 0xE74C3C
 	end
 
 	local fields = {
@@ -1058,10 +1107,7 @@ local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect
 
 	local body = HttpService:JSONEncode({
 		embeds = { {
-			title = title,
-			description = desc,
-			color = color,
-			fields = fields,
+			title = title, description = desc, color = color, fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		} },
 	})
@@ -1071,7 +1117,7 @@ local sellEventConn = player:GetAttributeChangedSignal(attrSellEventSeq):Connect
 	end)
 end)
 
--- Stats Sync Listener (รับผลจับ/Fail จาก Actor แล้วอัปเดตทั้ง Session + All-Time)
+-- Stats Sync Listener
 local lastStatsSyncSeen = tonumber(player:GetAttribute(attrStatsSyncSeq)) or 0
 local lastSyncedCaught = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalCaught)) or persistentStats.totalCaught))
 local lastSyncedFail = math.max(0, math.floor(tonumber(player:GetAttribute(attrTotalFail)) or persistentStats.totalFail))
@@ -1149,6 +1195,7 @@ end
 
 local function computeActivityStatus(): string
 	if player:GetAttribute(attrSelling) == true then return "Selling" end
+	if player:GetAttribute(attrItemBusy) == true then return "Using BR/SC" end
 	if player:GetAttribute(attrEnabled) ~= true then return "Paused" end
 	if player:GetAttribute(attrActive) == true then return "Fishing (Minigame)" end
 	return "Fishing"
@@ -1162,6 +1209,7 @@ local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsL
 local statsTotalBiomesLabel, statsPermBiomesLabel, statsEventBiomesLabel
 local statsTotalMerchantsLabel, statsMerchantsDetailLabel
 local statsCaughtLabel, statsFailedLabel, statsRunningTimeLabel
+local itemStatusLabel
 
 local function setLabelSafe(lbl, text: string)
 	if lbl and type(lbl.Set) == "function" then pcall(function() lbl:Set(text) end) end
@@ -1226,6 +1274,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local homeTab = rayfieldWindow:CreateTab("Home")
 	local statsTab = rayfieldWindow:CreateTab("Stats")
 	local mainTab = rayfieldWindow:CreateTab("Main")
+	local itemTab = rayfieldWindow:CreateTab("Item")
 	local webhookTab = rayfieldWindow:CreateTab("Webhooks")
 	local miscTab = rayfieldWindow:CreateTab("Misc")
 
@@ -1255,7 +1304,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
-	-- Stats Tab (All-Time Persistent)
+	-- Stats Tab
 	statsTotalBiomesLabel = statsTab:CreateLabel("Total Biomes: 0")
 	statsPermBiomesLabel = statsTab:CreateLabel("Permanent Biomes (0): None")
 	statsEventBiomesLabel = statsTab:CreateLabel("Event Biomes - Aurora (0): None")
@@ -1357,6 +1406,91 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
+	-- Item Tab (หลัง Main)
+	itemStatusLabel = itemTab:CreateLabel("Status: Idle | Guard: Waiting Minigame Idle")
+
+	itemTab:CreateToggle({
+		Name = "Auto Biome Randomizer (BR)",
+		CurrentValue = player:GetAttribute(attrItemBrEnabled) == true,
+		Flag = "AutoItemBrEnabled",
+		Callback = function(val)
+			player:SetAttribute(attrItemBrEnabled, val == true)
+		end,
+	})
+
+	itemTab:CreateToggle({
+		Name = "Auto Strange Controller (SC)",
+		CurrentValue = player:GetAttribute(attrItemScEnabled) == true,
+		Flag = "AutoItemScEnabled",
+		Callback = function(val)
+			player:SetAttribute(attrItemScEnabled, val == true)
+		end,
+	})
+
+	itemTab:CreateInput({
+		Name = "Cycle Interval (sec)",
+		CurrentValue = tostring(tonumber(player:GetAttribute(attrItemCycleSec)) or 300),
+		PlaceholderText = "300",
+		RemoveTextAfterFocusLost = false,
+		Flag = "ItemCycleSec",
+		Callback = function(text)
+			local num = math.clamp(tonumber(tostring(text or ""):gsub("[^%d%.]", "")) or 300, 10, 86400)
+			player:SetAttribute(attrItemCycleSec, num)
+		end,
+	})
+
+	itemTab:CreateInput({
+		Name = "Delay BR to SC (sec)",
+		CurrentValue = tostring(tonumber(player:GetAttribute(attrItemBetweenSec)) or 2.5),
+		PlaceholderText = "2.5",
+		RemoveTextAfterFocusLost = false,
+		Flag = "ItemBetweenSec",
+		Callback = function(text)
+			local num = math.clamp(tonumber(tostring(text or ""):gsub("[^%d%.]", "")) or 2.5, 2, 10)
+			player:SetAttribute(attrItemBetweenSec, num)
+		end,
+	})
+
+	itemTab:CreateInput({
+		Name = "Use Amount",
+		CurrentValue = tostring(player:GetAttribute(attrItemAmount) or "1"),
+		PlaceholderText = "1",
+		RemoveTextAfterFocusLost = false,
+		Flag = "ItemUseAmount",
+		Callback = function(text)
+			local cleaned = tostring(text or ""):gsub("%D", "")
+			if cleaned == "" then cleaned = "1" end
+			player:SetAttribute(attrItemAmount, cleaned)
+		end,
+	})
+
+	local initialProtectedSet = decodeProtectedBiomes(player:GetAttribute(attrItemProtectedBiomesJson))
+	local initialProtectedList = {}
+	for _, b in ipairs(BIOME_LIST) do
+		if initialProtectedSet[b] then table.insert(initialProtectedList, b) end
+	end
+
+	itemTab:CreateDropdown({
+		Name = "Avoid Changing Biomes (Stop BR/SC)",
+		Options = BIOME_LIST,
+		CurrentOption = initialProtectedList,
+		MultipleOptions = true,
+		Flag = "ItemProtectedBiomes",
+		Callback = function(selected)
+			local set = extractMultiBiomeSelection(selected)
+			player:SetAttribute(attrItemProtectedBiomesJson, encodeProtectedBiomes(set))
+		end,
+	})
+
+	itemTab:CreateButton({
+		Name = "Test BR / SC Cycle Now",
+		Callback = function()
+			player:SetAttribute(attrItemTestReq, (tonumber(player:GetAttribute(attrItemTestReq)) or 0) + 1)
+			notifyRayfield("Item", "Queued BR/SC cycle test.", 3)
+		end,
+	})
+
+	-- Misc Tab
 	miscTab:CreateToggle({
 		Name = "Biome Detection",
 		CurrentValue = player:GetAttribute(attrBiomeScanEnabled) ~= false,
@@ -1403,6 +1537,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 		end,
 	})
 
+	-- Webhooks Tab
 	webhookTab:CreateInput({
 		Name = "Discord Webhook URL",
 		CurrentValue = tostring(player:GetAttribute(attrWebhookUrl) or ""),
@@ -1694,47 +1829,38 @@ task.spawn(function()
 	end
 
 	local function buildEmbed(kind: string, prevBiome: string, currBiome: string)
-	local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
-	local title = getDiscordTimestampTag()
-	if title == "" then title = os.date("!%A, %B %d, %Y at %I:%M %p UTC") end
+		local psLink = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local title = getDiscordTimestampTag()
+		if title == "" then title = os.date("!%A, %B %d, %Y at %I:%M %p UTC") end
 
-	local description, color, thumbBiome, countBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome, currBiome
-	local includePrivateServer = false
-	if kind == "spawn" then
-		description = string.format("> # Biome Started - %s", currBiome)
-		color = BIOME_COLORS[currBiome] or 0x57F287
-		thumbBiome = currBiome
-		countBiome = currBiome
-		includePrivateServer = true
-	elseif kind == "ended" then
-		description = string.format("> # Biome Ended - %s", prevBiome)
-		color = BIOME_COLORS[prevBiome] or 0xED4245
-		thumbBiome = prevBiome
-		countBiome = prevBiome
-		includePrivateServer = false
-	else
-		description = string.format("> # Biome Webhook Test - %s", currBiome)
-		color = BIOME_COLORS[currBiome] or 0x5865F2
-		thumbBiome = currBiome
-		countBiome = currBiome
-		includePrivateServer = true
-	end
+		local description, color, thumbBiome, countBiome = "", BIOME_COLORS[currBiome] or 0x5865F2, currBiome, currBiome
+		local includePrivateServer = false
+		if kind == "spawn" then
+			description = string.format("> # Biome Started - %s", currBiome)
+			color = BIOME_COLORS[currBiome] or 0x57F287
+			thumbBiome = currBiome; countBiome = currBiome; includePrivateServer = true
+		elseif kind == "ended" then
+			description = string.format("> # Biome Ended - %s", prevBiome)
+			color = BIOME_COLORS[prevBiome] or 0xED4245
+			thumbBiome = prevBiome; countBiome = prevBiome; includePrivateServer = false
+		else
+			description = string.format("> # Biome Webhook Test - %s", currBiome)
+			color = BIOME_COLORS[currBiome] or 0x5865F2
+			thumbBiome = currBiome; countBiome = currBiome; includePrivateServer = true
+		end
 
-	local sCount = sessionStats.biomeCounts[countBiome] or 0
-	local aCount = persistentStats.biomeCounts[countBiome] or 0
+		local sCount = sessionStats.biomeCounts[countBiome] or 0
+		local aCount = persistentStats.biomeCounts[countBiome] or 0
 
-	local fields = {
-		{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
-		{ name = "Session Time", value = formatSessionTime(), inline = true },
-		{ name = "Seen Count (Session / All-Time)", value = string.format("%d / %d (%s)", sCount, aCount, countBiome), inline = true },
-	}
-	if includePrivateServer and psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
+		local fields = {
+			{ name = "Biome Change", value = string.format("%s -> %s", prevBiome, currBiome), inline = true },
+			{ name = "Session Time", value = formatSessionTime(), inline = true },
+			{ name = "Seen Count (Session / All-Time)", value = string.format("%d / %d (%s)", sCount, aCount, countBiome), inline = true },
+		}
+		if includePrivateServer and psLink ~= "" then table.insert(fields, { name = "Private Server", value = psLink, inline = false }) end
 
 		local embed = {
-			title = title,
-			description = description,
-			color = color,
-			fields = fields,
+			title = title, description = description, color = color, fields = fields,
 			timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 		}
 		local thumbUrl = tostring(BIOME_THUMBNAILS[thumbBiome] or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -1889,11 +2015,8 @@ do
 			local ps = tostring(player:GetAttribute(attrPrivateServerLink) or ""):gsub("^%s+", ""):gsub("%s+$", "")
 			if ps ~= "" then table.insert(fields, { name = "Private Server", value = ps, inline = false }) end
 			local embed = {
-				title = "Merchant Detected",
-				description = "> # " .. tag .. "\n" .. text,
-				color = getMerchantColor(tag),
-				fields = fields,
-				timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+				title = "Merchant Detected", description = "> # " .. tag .. "\n" .. text,
+				color = getMerchantColor(tag), fields = fields, timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
 			}
 			local thumbUrl = getMerchantThumbnail(tag)
 			if thumbUrl ~= "" then embed.thumbnail = { url = thumbUrl } end
@@ -1999,6 +2122,320 @@ do
 	end)
 end
 
+-- Branch D (Independent): Auto BR / SC Controller with Biome Guard & Fishing Sync
+task.spawn(function()
+	local ITEM_CONFIG = {
+		openInventoryDelaySec = 0.55,
+		tabSwitchDelaySec = 0.45,
+		searchDebounceSec = 0.75,
+		scrollDelaySec = 0.25,
+		selectFocusDelaySec = 0.35,
+		afterSelectDelaySec = 0.55,
+		amountFocusDelaySec = 0.35,
+		closeInventoryDelaySec = 0.6,
+		checkDelaySec = 3,
+		lockTimeoutSec = 25,
+	}
+
+	local lastCycleUse = -999999
+	local firstBootPending = true
+	local lastTestReqSeen = tonumber(player:GetAttribute(attrItemTestReq)) or 0
+
+	local function getCurrentBiomeSafe(): string
+		return normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "NORMAL"
+	end
+
+	local function isProtectedBiome(biomeName: string): boolean
+		local protSet = decodeProtectedBiomes(player:GetAttribute(attrItemProtectedBiomesJson))
+		return protSet[biomeName] == true
+	end
+
+	local function canRunItemCycleNow(): (boolean, string)
+		if player:GetAttribute(attrSelling) == true then
+			return false, "Selling"
+		end
+		if player:GetAttribute(attrActive) == true then
+			return false, "Minigame Active"
+		end
+		local lastAct = tostring(player:GetAttribute(attrLastActivity) or "")
+		if lastAct == "Reeling" or lastAct:find("Selling", 1, true) then
+			return false, "Busy (" .. lastAct .. ")"
+		end
+		return true, "Ready"
+	end
+
+	local function getInventoryUi()
+		local pGui = player:FindFirstChildOfClass("PlayerGui")
+		local main = pGui and pGui:FindFirstChild("MainInterface")
+		return main and main:FindFirstChild("Inventory") or nil
+	end
+
+	local function setInventoryVisible(visible: boolean)
+		local inv = getInventoryUi()
+		if not inv then return end
+		pcall(function() (inv :: any).Visible = visible end)
+	end
+
+	local function getItemsUi()
+		local inv = getInventoryUi()
+		return inv and inv:FindFirstChild("Items") or nil
+	end
+
+	local function getUseHolder()
+		local inv = getInventoryUi()
+		local index = inv and inv:FindFirstChild("Index")
+		local itemIndex = index and index:FindFirstChild("ItemIndex")
+		local useHolder = itemIndex and itemIndex:FindFirstChild("UseHolder")
+		if not useHolder then return nil, nil, nil end
+		return useHolder, useHolder:FindFirstChild("UseAmount"), useHolder:FindFirstChild("UseButton")
+	end
+
+	local function resolveGuiButton(inst: Instance?): GuiObject?
+		if not inst then return nil end
+		if inst:IsA("GuiButton") then return inst end
+		local btn = inst:FindFirstChild("Button")
+		if btn and btn:IsA("GuiObject") then return btn end
+		local anyBtn = inst:FindFirstChildWhichIsA("GuiButton", true)
+		if anyBtn then return anyBtn end
+		return inst:IsA("GuiObject") and inst or nil
+	end
+
+	local function scrollToItem(scroll: ScrollingFrame, target: GuiObject)
+		local targetY = (target.AbsolutePosition.Y - scroll.AbsolutePosition.Y) + scroll.CanvasPosition.Y
+		local centeredY = math.max(0, targetY - (scroll.AbsoluteSize.Y * 0.5) + (target.AbsoluteSize.Y * 0.5))
+		scroll.CanvasPosition = Vector2.new(scroll.CanvasPosition.X, centeredY)
+	end
+
+	local function triggerGuiObject(target: Instance?): boolean
+		local guiObj = resolveGuiButton(target)
+		if not guiObj or not guiObj.Parent then return false end
+
+		local scroll = guiObj:FindFirstAncestorOfClass("ScrollingFrame")
+		if scroll then
+			scrollToItem(scroll, guiObj)
+			task.wait(ITEM_CONFIG.scrollDelaySec)
+		end
+
+		pcall(function() GuiService.SelectedObject = guiObj end)
+		task.wait(ITEM_CONFIG.selectFocusDelaySec)
+
+		local g = getEnv()
+		if type(g.getconnections) == "function" then
+			local fired = false
+			for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
+				local okSig, sig = pcall(function() return (guiObj :: any)[sigName] end)
+				if okSig and sig then
+					local okConn, conns = pcall(g.getconnections, sig)
+					if okConn and type(conns) == "table" then
+						for _, c in ipairs(conns) do
+							if type(c.Fire) == "function" then pcall(function() c:Fire() end); fired = true
+							elseif type(c.Function) == "function" then pcall(c.Function); fired = true end
+						end
+					end
+				end
+				if fired then return true end
+			end
+		end
+
+		if guiObj:IsA("TextButton") or guiObj:IsA("ImageButton") then
+			return pcall(function() (guiObj :: any):Activate() end)
+		end
+		return true
+	end
+
+	local function matchItemName(inst: Instance, queryLower: string): boolean
+		if inst.Name:lower():find(queryLower, 1, true) then return true end
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("TextLabel") or d:IsA("TextButton") then
+				if d.Text:lower():find(queryLower, 1, true) then return true end
+			end
+		end
+		return false
+	end
+
+	local function findInventoryItem(itemName: string): Instance?
+		local items = getItemsUi()
+		if not items then return nil end
+
+		local itemsTab = items:FindFirstChild("ItemsTab")
+		if itemsTab then
+			triggerGuiObject(itemsTab)
+			task.wait(ITEM_CONFIG.tabSwitchDelaySec)
+		end
+
+		local search = items:FindFirstChild("Search")
+		local content = search and search:FindFirstChild("Content")
+		if content and (content:IsA("TextBox") or content:IsA("TextLabel")) then
+			pcall(function()
+				if content:IsA("TextBox") then content:CaptureFocus() end
+				content.Text = itemName
+				if content:IsA("TextBox") then content:ReleaseFocus(true) end
+			end)
+			task.wait(ITEM_CONFIG.searchDebounceSec)
+		end
+
+		local itemGrid = items:FindFirstChild("ItemGrid")
+		local scroll = itemGrid and itemGrid:FindFirstChild("ItemGridScrollingFrame")
+		if not scroll or not scroll:IsA("ScrollingFrame") then return nil end
+
+		local queryLower = itemName:lower()
+		for _, child in ipairs(scroll:GetDescendants()) do
+			if (child:IsA("GuiObject") or child:IsA("Frame")) and matchItemName(child, queryLower) then
+				return child
+			end
+		end
+		return nil
+	end
+
+	local function confirmSelectedItemUse(amount: string?): boolean
+		local useHolder, useAmount, useButton = getUseHolder()
+		if not useHolder or not useButton or not useButton:IsA("GuiObject") then return false end
+
+		local qty = tostring(amount or "1")
+		if useAmount and (useAmount:IsA("TextBox") or useAmount:IsA("TextLabel")) then
+			pcall(function()
+				if useAmount:IsA("TextBox") then useAmount:CaptureFocus() end
+				useAmount.Text = qty
+				if useAmount:IsA("TextBox") then useAmount:ReleaseFocus(true) end
+			end)
+			task.wait(ITEM_CONFIG.amountFocusDelaySec)
+		end
+
+		return triggerGuiObject(useButton)
+	end
+
+	local function useItemInOpenInventory(itemName: string, amount: string?): boolean
+		local matched = findInventoryItem(itemName)
+		if not matched then return false end
+		local targetBtn = matched:FindFirstChild("Button") or matched
+		triggerGuiObject(targetBtn)
+		task.wait(ITEM_CONFIG.afterSelectDelaySec)
+		return confirmSelectedItemUse(amount or "1")
+	end
+
+	local function runBrScCycle(forceTest: boolean?)
+		local brEnabled = player:GetAttribute(attrItemBrEnabled) == true
+		local scEnabled = player:GetAttribute(attrItemScEnabled) == true
+		if not brEnabled and not scEnabled then
+			setLabelSafe(itemStatusLabel, "Status: Idle (BR & SC OFF)")
+			return
+		end
+
+		local okWindow, reason = canRunItemCycleNow()
+		if not okWindow then
+			setLabelSafe(itemStatusLabel, "Status: Waiting (" .. reason .. ")")
+			return
+		end
+
+		local startBiome = getCurrentBiomeSafe()
+		if not forceTest and isProtectedBiome(startBiome) then
+			lastCycleUse = os.clock()
+			setLabelSafe(itemStatusLabel, "Status: Skipped (Protected Biome: " .. startBiome .. ")")
+			return
+		end
+
+		player:SetAttribute(attrItemBusy, true)
+		local releaseTask = task.delay(ITEM_CONFIG.lockTimeoutSec, function()
+			player:SetAttribute(attrItemBusy, false)
+			setInventoryVisible(false)
+		end)
+
+		setInventoryVisible(true)
+		task.wait(ITEM_CONFIG.openInventoryDelaySec)
+
+		local amount = tostring(player:GetAttribute(attrItemAmount) or "1")
+		local betweenSec = math.clamp(tonumber(player:GetAttribute(attrItemBetweenSec)) or 2.5, 2, 10)
+		local usedAny = false
+		local usedBr = false
+		local stoppedByBiome = false
+
+		if brEnabled then
+			local okPre, preReason = canRunItemCycleNow()
+			if not okPre then
+				stoppedByBiome = true
+				setLabelSafe(itemStatusLabel, "Status: Aborted BR (" .. preReason .. ")")
+			else
+				setLabelSafe(itemStatusLabel, "Status: Using Biome Randomizer...")
+				if useItemInOpenInventory("Biome Randomizer", amount) then
+					usedBr = true
+					usedAny = true
+				end
+				local afterBrBiome = getCurrentBiomeSafe()
+				if not forceTest and isProtectedBiome(afterBrBiome) then
+					stoppedByBiome = true
+					setLabelSafe(itemStatusLabel, "Status: Done Early (Biome: " .. afterBrBiome .. ")")
+				end
+			end
+		end
+
+		if scEnabled and not stoppedByBiome then
+			local okMid, midReason = canRunItemCycleNow()
+			if not okMid then
+				setLabelSafe(itemStatusLabel, "Status: Aborted SC (" .. midReason .. ")")
+			else
+				if usedBr then
+					task.wait(betweenSec)
+				end
+				if canRunItemCycleNow() then
+					setLabelSafe(itemStatusLabel, "Status: Using Strange Controller...")
+					if useItemInOpenInventory("Strange Controller", amount) then
+						usedAny = true
+					end
+					local afterScBiome = getCurrentBiomeSafe()
+					if not forceTest and isProtectedBiome(afterScBiome) then
+						setLabelSafe(itemStatusLabel, "Status: Done Early (Biome: " .. afterScBiome .. ")")
+					end
+				end
+			end
+		end
+
+		task.wait(ITEM_CONFIG.closeInventoryDelaySec)
+		setInventoryVisible(false)
+		pcall(task.cancel, releaseTask)
+		player:SetAttribute(attrItemBusy, false)
+
+		if usedAny or stoppedByBiome then
+			lastCycleUse = os.clock()
+			if not stoppedByBiome then
+				setLabelSafe(itemStatusLabel, "Status: Cycle Done (Biome: " .. getCurrentBiomeSafe() .. ")")
+			end
+		else
+			setLabelSafe(itemStatusLabel, "Status: No Item Used")
+		end
+	end
+
+	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
+		task.wait(ITEM_CONFIG.checkDelaySec)
+		if player:GetAttribute(attrItemBusy) == true then continue end
+
+		local testReq = tonumber(player:GetAttribute(attrItemTestReq)) or 0
+		if testReq ~= lastTestReqSeen then
+			lastTestReqSeen = testReq
+			runBrScCycle(true)
+			continue
+		end
+
+		local brEnabled = player:GetAttribute(attrItemBrEnabled) == true
+		local scEnabled = player:GetAttribute(attrItemScEnabled) == true
+		if not brEnabled and not scEnabled then continue end
+
+		local okWindow, reason = canRunItemCycleNow()
+		if not okWindow then
+			setLabelSafe(itemStatusLabel, "Status: Waiting (" .. reason .. ")")
+			continue
+		end
+
+		local cycleSec = math.clamp(tonumber(player:GetAttribute(attrItemCycleSec)) or 300, 10, 86400)
+		local now = os.clock()
+		if firstBootPending then
+			firstBootPending = false
+			runBrScCycle(false)
+		elseif (now - lastCycleUse) >= cycleSec then
+			runBrScCycle(false)
+		end
+	end
+end)
+
 -- Branch B (Independent): Host VIM Bridge + Exit Stats Flush
 local hostVimInput = createVimReelInput()
 local lastPulseSeen = 0
@@ -2087,6 +2524,7 @@ task.spawn(function()
 		local attrClickX = "__FishBridgeClickX"
 		local attrClickY = "__FishBridgeClickY"
 		local attrSelling = "__FishBridgeSelling"
+		local attrItemBusy = "__FishItemBusy"
 		local attrAutoExec = "__FishAutoExecEnabled"
 		local attrAutoSell = "__FishAutoSellEnabled"
 		local attrBagMaxLimit = "__FishBagMaxLimit"
@@ -2221,6 +2659,7 @@ task.spawn(function()
 		local connections, cleanups = {}, {}
 		local function isEnabled() return player:GetAttribute(attrEnabled) ~= false end
 		local function running() return isEnabled() and player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession end
+		local function isItemBusy() return player:GetAttribute(attrItemBusy) == true end
 		local function setMiniActive(state: boolean) player:SetAttribute(attrActive, state == true and not isSelling) end
 		local function setSellingState(state: boolean)
 			isSelling = state == true
@@ -2912,6 +3351,8 @@ task.spawn(function()
 
 		while player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession do
 			if not isEnabled() then setMiniActive(false); player:SetAttribute(attrLastActivity, "Paused"); task.wait(0.25); continue end
+			if isItemBusy() then player:SetAttribute(attrLastActivity, "Waiting Item"); task.wait(0.25); continue end
+
 			local needSell, sellReason = shouldAutoSell(false)
 			if needSell then
 				pcall(runSellAllCycle, sellReason)
@@ -2934,6 +3375,8 @@ task.spawn(function()
 			local preSnap = FishAdapter.read(FishUI)
 			if preSnap.isResultMode then dismissResultIfStuck(); task.wait(config.betweenCasts); continue end
 			if preSnap.isFishing or preSnap.isMinigameMode then task.wait(0.35); continue end
+			if isItemBusy() then player:SetAttribute(attrLastActivity, "Waiting Item"); task.wait(0.25); continue end
+
 			player:SetAttribute(attrLastActivity, "Casting")
 			if not pcall(function() Fishing.start.send(spotId) end) then blacklistSpot(spot, 10); currentSpot = nil; consecutiveFailures += 1; continue end
 			player:SetAttribute(attrLastActivity, "Reeling")
