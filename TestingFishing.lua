@@ -126,13 +126,37 @@ local attrMerchantEventTag = "__FishMerchantEventTag"
 local AUTO_SPOT_LABEL = "Auto (Saved First)"
 
 local BIOME_LIST = {
-	"NORMAL", "WINDY", "SNOWY", "RAINY", "SAND STORM", "HELL", "STARFALL", "HEAVEN",
-	"LOST FOREST", "CORRUPTION", "NULL", "GLITCHED",
-	"DREAMSPACE", "CYBERSPACE", "SINGULARITY", "THE RADIANT FOREST", "AURORA",
+	"NORMAL", 
+	"WINDY", 
+	"SNOWY", 
+	"RAINY",
+	"SAND STORM",
+	"HELL", 
+	"STARFALL",
+	"HEAVEN",
+	"LOST FOREST",
+	"CORRUPTION", 
+	"NULL", 
+	"GLITCHED",
+	"DREAMSPACE",
+	"CYBERSPACE", 
+	"SINGULARITY", 
+	"THE RADIANT FOREST", 
+	"AURORA",
+	"BLOOD RAIN",
+	"GRAVEYARD",
+	"PUMPKIN MOON",
+	"INCINERATOR",
+	"BLAZING SUN",
 }
 
 local EVENT_BIOMES = {
 	["AURORA"] = true,
+	["BLOOD RAIN"] = true,
+	["GRAVEYARD"] = true,
+	["PUMPKIN MOON"] = true,
+	["INCINERATOR"] = true,
+	["BLAZING SUN"] = true,
 }
 
 local PERMANENT_BIOME_LIST = {}
@@ -168,40 +192,66 @@ local BIOME_COLORS = {
 	["SINGULARITY"] = 0xC23C08,
 	["THE RADIANT FOREST"] = 0x9E1FC4,
 	["AURORA"] = 0x9F73FF,
+	["BLOOD RAIN"] = 0xBA0909,
+	["GRAVEYARD"] = 0x737373,
+	["PUMPKIN MOON"] = 0xFF5917,
+	["INCINERATOR"] = 0xFF9838,
+	["BLAZING SUN"] = 0xFFB947,
 }
 
-local BIOME_IMAGE_BASE = "https://raw.githubusercontent.com/gustaslaoq/MobileMacro/main/images/"
+local BIOME_IMAGE_BASES = {
+	"https://raw.githubusercontent.com/gustaslaoq/MobileMacro/main/images/",
+	"https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/",
+}
 
-local function buildBiomeImageUrl(fileName: string): string
-	if fileName == "" then
+local function encodeBiomeFile(fileName: string): string
+	return tostring(fileName):gsub(" ", "%%20")
+end
+
+local function buildBiomeImageUrl(fileName: string, baseIndex: number?): string
+	if type(fileName) ~= "string" or fileName == "" then
 		return ""
 	end
-	local encoded = fileName:gsub(" ", "%%20")
-	return BIOME_IMAGE_BASE .. encoded
+	if fileName:match("^https?://") then
+		return fileName
+	end
+
+	local encoded = encodeBiomeFile(fileName)
+	local idx = tonumber(baseIndex)
+	if idx and BIOME_IMAGE_BASES[idx] then
+		return BIOME_IMAGE_BASES[idx] .. encoded
+	end
+
+	return BIOME_IMAGE_BASES[1] .. encoded
 end
 
 local BIOME_THUMBNAILS = {
-	["NORMAL"] = buildBiomeImageUrl("template.png"),
-	["WINDY"] = buildBiomeImageUrl("Windy.png"),
-	["SNOWY"] = buildBiomeImageUrl("Snowy.png"),
-	["RAINY"] = buildBiomeImageUrl("Rainy.png"),
-	["SAND STORM"] = buildBiomeImageUrl("Sand Storm.png"),
-	["HELL"] = buildBiomeImageUrl("Hell.png"),
-	["STARFALL"] = buildBiomeImageUrl("Starfall.png"),
-	["HEAVEN"] = buildBiomeImageUrl("Heaven.png"),
-	["LOST FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/LOST%20FOREST.png",
-	["CORRUPTION"] = buildBiomeImageUrl("Corruption.png"),
-	["NULL"] = buildBiomeImageUrl("Null.png"),
-	["GLITCHED"] = buildBiomeImageUrl("Glitched.png"),
-	["DREAMSPACE"] = buildBiomeImageUrl("Dreamspace.png"),
-	["CYBERSPACE"] = buildBiomeImageUrl("Cyberspace.jpg"),
-	["SINGULARITY"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/SINGULARITY.png",
-	["THE RADIANT FOREST"] = "https://raw.githubusercontent.com/OlOlOlBAKA/Sol-s-RNG/refs/heads/main/Images/THE%20RADIANT%20FOREST.png",
-	["AURORA"] = buildBiomeImageUrl("Aurora.png"),
+	["NORMAL"] = buildBiomeImageUrl("template.png", 1),
+	["WINDY"] = buildBiomeImageUrl("Windy.png", 1),
+	["SNOWY"] = buildBiomeImageUrl("Snowy.png", 1),
+	["RAINY"] = buildBiomeImageUrl("Rainy.png", 1),
+	["SAND STORM"] = buildBiomeImageUrl("Sand Storm.png", 1),
+	["HELL"] = buildBiomeImageUrl("Hell.png", 1),
+	["STARFALL"] = buildBiomeImageUrl("Starfall.png", 1),
+	["HEAVEN"] = buildBiomeImageUrl("Heaven.png", 1),
+	["LOST FOREST"] = buildBiomeImageUrl("LOST FOREST.png", 2),
+	["CORRUPTION"] = buildBiomeImageUrl("Corruption.png", 1),
+	["NULL"] = buildBiomeImageUrl("Null.png", 1),
+	["GLITCHED"] = buildBiomeImageUrl("Glitched.png", 1),
+	["DREAMSPACE"] = buildBiomeImageUrl("Dreamspace.png", 1),
+	["CYBERSPACE"] = buildBiomeImageUrl("Cyberspace.jpg", 1),
+	["SINGULARITY"] = buildBiomeImageUrl("SINGULARITY.png", 2),
+	["THE RADIANT FOREST"] = buildBiomeImageUrl("THE RADIANT FOREST.png", 2),
+	["AURORA"] = buildBiomeImageUrl("Aurora.png", 1),
+	["BLOOD RAIN"] = buildBiomeImageUrl("BLOOD20RAIN.png", 2),
+	["GRAVEYARD"] = buildBiomeImageUrl("GRAVEYARD.png", 2),
+	["PUMPKIN MOON"] = buildBiomeImageUrl("PUMPKIN MOON.png", 2),
+	["INCINERATOR"] = buildBiomeImageUrl("blazing sun.png", 2),
+	["BLAZING SUN"] = buildBiomeImageUrl("incinerator.png", 2),
 }
 
 local MERCHANT_DEFAULT_COLOR = 0xFFFFFF
-local MERCHANT_DEFAULT_THUMBNAIL = buildBiomeImageUrl("template.png")
+local MERCHANT_DEFAULT_THUMBNAIL = buildBiomeImageUrl("template.png", 1)
 
 local MERCHANT_COLORS = {
 	["MARI"] = 0xFFFFFF,
@@ -210,9 +260,9 @@ local MERCHANT_COLORS = {
 }
 
 local MERCHANT_THUMBNAILS = {
-	["MARI"] = buildBiomeImageUrl("Mari.png"),
-	["JESTER"] = buildBiomeImageUrl("Jester.png"),
-	["RIN"] = buildBiomeImageUrl("Rin.png"),
+	["MARI"] = buildBiomeImageUrl("Mari.png", 1),
+	["JESTER"] = buildBiomeImageUrl("Jester.png", 1),
+	["RIN"] = buildBiomeImageUrl("Rin.png", 1),
 }
 
 local MERCHANT_KEYWORDS = {
