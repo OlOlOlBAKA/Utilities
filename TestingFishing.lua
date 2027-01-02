@@ -2155,7 +2155,6 @@ task.spawn(function()
 		return protSet[biomeName] == true
 	end
 
-	-- [PATCH 1] Host: canRunItemCycleNow() แยก Waiting Minigame กับ In Minigame จริง
 	local function canRunItemCycleNow(): (boolean, string)
 		if player:GetAttribute(attrSelling) == true then
 			return false, "Selling"
@@ -2170,7 +2169,6 @@ task.spawn(function()
 		return true, "Ready"
 	end
 
-	-- [PATCH 2] Host: กันแป้นพิมพ์เด้งตอนตั้งค่า TextBox ของ BR/SC
 	local function dismissKeyboardQuietly()
 		pcall(function()
 			local pGui = player:FindFirstChildOfClass("PlayerGui")
@@ -2233,9 +2231,32 @@ task.spawn(function()
 		scroll.CanvasPosition = Vector2.new(scroll.CanvasPosition.X, centeredY)
 	end
 
-	local function triggerGuiObject(target: Instance?): boolean
+	local function getGuiCenter(guiObj: GuiObject): (number, number)
+		local pos = guiObj.AbsolutePosition
+		local size = guiObj.AbsoluteSize
+		return math.floor(pos.X + size.X * 0.5), math.floor(pos.Y + size.Y * 0.5)
+	end
+
+	local function fireVimTapGui(guiObj: GuiObject): boolean
+		local vim = getVim()
+		if not vim then return false end
+		local x, y = getGuiCenter(guiObj)
+		local okDown = pcall(function()
+			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1)
+		end)
+		task.wait(0.04)
+		local okUp = pcall(function()
+			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1)
+		end)
+		return okDown and okUp
+	end
+
+	local function triggerGuiObject(target: Instance?, allowVimTap: boolean?): boolean
 		local guiObj = resolveGuiButton(target)
 		if not guiObj or not guiObj.Parent then return false end
+		if guiObj:IsA("GuiButton") and (guiObj.Active == false or guiObj.Visible == false) then
+			return false
+		end
 
 		local scroll = guiObj:FindFirstAncestorOfClass("ScrollingFrame")
 		if scroll then
@@ -2246,14 +2267,18 @@ task.spawn(function()
 		pcall(function() GuiService.SelectedObject = guiObj end)
 		task.wait(ITEM_CONFIG.selectFocusDelaySec)
 
+		if allowVimTap ~= false and fireVimTapGui(guiObj) then
+			return true
+		end
+
 		local g = getEnv()
 		if type(g.getconnections) == "function" then
 			local fired = false
-			for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
+			for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
 				local okSig, sig = pcall(function() return (guiObj :: any)[sigName] end)
 				if okSig and sig then
 					local okConn, conns = pcall(g.getconnections, sig)
-					if okConn and type(conns) == "table" then
+					if okConn and type(conns) == "table" and #conns > 0 then
 						for _, c in ipairs(conns) do
 							if type(c.Fire) == "function" then pcall(function() c:Fire() end); fired = true
 							elseif type(c.Function) == "function" then pcall(c.Function); fired = true end
@@ -2267,7 +2292,7 @@ task.spawn(function()
 		if guiObj:IsA("TextButton") or guiObj:IsA("ImageButton") then
 			return pcall(function() (guiObj :: any):Activate() end)
 		end
-		return true
+		return false
 	end
 
 	local function matchItemName(inst: Instance, queryLower: string): boolean
@@ -2286,7 +2311,7 @@ task.spawn(function()
 
 		local itemsTab = items:FindFirstChild("ItemsTab")
 		if itemsTab then
-			triggerGuiObject(itemsTab)
+			triggerGuiObject(itemsTab, false)
 			task.wait(ITEM_CONFIG.tabSwitchDelaySec)
 		end
 
@@ -2297,7 +2322,6 @@ task.spawn(function()
 				content.Text = itemName
 				if content:IsA("TextBox") then content:ReleaseFocus(false) end
 			end)
-			dismissKeyboardQuietly()
 			task.wait(ITEM_CONFIG.searchDebounceSec)
 		end
 
@@ -2324,11 +2348,11 @@ task.spawn(function()
 				useAmount.Text = qty
 				if useAmount:IsA("TextBox") then useAmount:ReleaseFocus(false) end
 			end)
-			dismissKeyboardQuietly()
 			task.wait(ITEM_CONFIG.amountFocusDelaySec)
 		end
 
-		local okUse = triggerGuiObject(useButton)
+		local okUse = triggerGuiObject(useButton, true)
+		task.wait(0.2)
 		dismissKeyboardQuietly()
 		return okUse
 	end
@@ -2337,8 +2361,7 @@ task.spawn(function()
 		local matched = findInventoryItem(itemName)
 		if not matched then return false end
 		local targetBtn = matched:FindFirstChild("Button") or matched
-		triggerGuiObject(targetBtn)
-		dismissKeyboardQuietly()
+		if not triggerGuiObject(targetBtn, true) then return false end
 		task.wait(ITEM_CONFIG.afterSelectDelaySec)
 		return confirmSelectedItemUse(amount or "1")
 	end
@@ -2691,7 +2714,6 @@ task.spawn(function()
 		local function running() return isEnabled() and player:GetAttribute(sessionKey) == session and player:GetAttribute(attrSession) == bridgeSession end
 		local function isItemBusy() return player:GetAttribute(attrItemBusy) == true end
 
-		-- [PATCH 3] Actor: รีเซ็ตสถานะตอนปิด Auto Fish / ออกจากมินิเกม
 		local function setMiniActive(state: boolean)
 			local active = (state == true) and (not isSelling) and isEnabled()
 			player:SetAttribute(attrActive, active)
