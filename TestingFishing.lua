@@ -1490,6 +1490,7 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	itemTab:CreateButton({
 		Name = "Test BR / SC Cycle Now",
 		Callback = function()
+			setLabelSafe(itemStatusLabel, "Status: Queued Test Cycle...")
 			player:SetAttribute(attrItemTestReq, (tonumber(player:GetAttribute(attrItemTestReq)) or 0) + 1)
 			notifyRayfield("Item", "Queued BR/SC cycle test.", 3)
 		end,
@@ -2127,19 +2128,19 @@ do
 	end)
 end
 
--- Branch D (Independent): Auto BR / SC Controller with Biome Guard & Fishing Sync
+-- Branch D (Independent): Auto BR / SC Controller (UI Nav + Button:Activate() for Use)
 task.spawn(function()
 	local ITEM_CONFIG = {
-		openInventoryDelaySec = 0.55,
-		tabSwitchDelaySec = 0.45,
-		searchDebounceSec = 0.75,
-		scrollDelaySec = 0.25,
-		selectFocusDelaySec = 0.35,
-		afterSelectDelaySec = 0.55,
-		amountFocusDelaySec = 0.35,
-		closeInventoryDelaySec = 0.6,
-		checkDelaySec = 3,
-		lockTimeoutSec = 25,
+		openInventoryDelaySec = 0.25,
+		tabSwitchDelaySec = 0.15,
+		searchDebounceSec = 0.25,
+		scrollDelaySec = 0.08,
+		selectFocusDelaySec = 0.08,
+		afterSelectDelaySec = 0.15,
+		amountFocusDelaySec = 0.10,
+		closeInventoryDelaySec = 0.25,
+		checkDelaySec = 1,
+		lockTimeoutSec = 15,
 	}
 
 	local lastCycleUse = -999999
@@ -2231,68 +2232,69 @@ task.spawn(function()
 		scroll.CanvasPosition = Vector2.new(scroll.CanvasPosition.X, centeredY)
 	end
 
-	local function getGuiCenter(guiObj: GuiObject): (number, number)
-		local pos = guiObj.AbsolutePosition
-		local size = guiObj.AbsoluteSize
-		return math.floor(pos.X + size.X * 0.5), math.floor(pos.Y + size.Y * 0.5)
-	end
-
-	local function fireVimTapGui(guiObj: GuiObject): boolean
+	local function pressNavConfirm(): boolean
 		local vim = getVim()
 		if not vim then return false end
-		local x, y = getGuiCenter(guiObj)
-		local okDown = pcall(function()
-			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, true, game, 1)
-		end)
+		local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
 		task.wait(0.04)
-		local okUp = pcall(function()
-			vim:SendMouseButtonEvent(x, y, Enum.UserInputType.MouseButton1.Value, false, game, 1)
-		end)
-		return okDown and okUp
+		local ok2 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
+		if ok1 and ok2 then return true end
+		local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end)
+		task.wait(0.04)
+		local ok4 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.ButtonA, false, game) end)
+		return ok3 and ok4
 	end
 
-	local function triggerGuiObject(target: Instance?, allowVimTap: boolean?): boolean
+	local function selectWithUiNav(target: Instance?): GuiObject?
 		local guiObj = resolveGuiButton(target)
-		if not guiObj or not guiObj.Parent then return false end
-		if guiObj:IsA("GuiButton") and (guiObj.Active == false or guiObj.Visible == false) then
-			return false
-		end
-
+		if not guiObj or not guiObj.Parent then return nil end
 		local scroll = guiObj:FindFirstAncestorOfClass("ScrollingFrame")
 		if scroll then
 			scrollToItem(scroll, guiObj)
 			task.wait(ITEM_CONFIG.scrollDelaySec)
 		end
-
 		pcall(function() GuiService.SelectedObject = guiObj end)
 		task.wait(ITEM_CONFIG.selectFocusDelaySec)
+		pressNavConfirm()
+		return guiObj
+	end
 
-		if allowVimTap ~= false and fireVimTapGui(guiObj) then
-			return true
+	local function activateUseButton(useButton: Instance?): boolean
+		local btn = resolveGuiButton(useButton)
+		if not btn or not btn.Parent then return false end
+		if btn.Visible == false or (btn:IsA("GuiButton") and btn.Active == false) then
+			return false
+		end
+
+		pcall(function() GuiService.SelectedObject = btn end)
+		task.wait(0.05)
+
+		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+			local ok = pcall(function() (btn :: any):Activate() end)
+			if ok then
+				task.wait(0.08)
+				return true
+			end
 		end
 
 		local g = getEnv()
 		if type(g.getconnections) == "function" then
-			local fired = false
 			for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
-				local okSig, sig = pcall(function() return (guiObj :: any)[sigName] end)
+				local okSig, sig = pcall(function() return (btn :: any)[sigName] end)
 				if okSig and sig then
 					local okConn, conns = pcall(g.getconnections, sig)
 					if okConn and type(conns) == "table" and #conns > 0 then
 						for _, c in ipairs(conns) do
-							if type(c.Fire) == "function" then pcall(function() c:Fire() end); fired = true
-							elseif type(c.Function) == "function" then pcall(c.Function); fired = true end
+							if type(c.Fire) == "function" then pcall(function() c:Fire() end)
+							elseif type(c.Function) == "function" then pcall(c.Function) end
 						end
+						return true
 					end
 				end
-				if fired then return true end
 			end
 		end
 
-		if guiObj:IsA("TextButton") or guiObj:IsA("ImageButton") then
-			return pcall(function() (guiObj :: any):Activate() end)
-		end
-		return false
+		return pressNavConfirm()
 	end
 
 	local function matchItemName(inst: Instance, queryLower: string): boolean
@@ -2311,7 +2313,7 @@ task.spawn(function()
 
 		local itemsTab = items:FindFirstChild("ItemsTab")
 		if itemsTab then
-			triggerGuiObject(itemsTab, false)
+			selectWithUiNav(itemsTab)
 			task.wait(ITEM_CONFIG.tabSwitchDelaySec)
 		end
 
@@ -2340,7 +2342,7 @@ task.spawn(function()
 
 	local function confirmSelectedItemUse(amount: string?): boolean
 		local useHolder, useAmount, useButton = getUseHolder()
-		if not useHolder or not useButton or not useButton:IsA("GuiObject") then return false end
+		if not useHolder or not useButton then return false end
 
 		local qty = tostring(amount or "1")
 		if useAmount and (useAmount:IsA("TextBox") or useAmount:IsA("TextLabel")) then
@@ -2351,17 +2353,17 @@ task.spawn(function()
 			task.wait(ITEM_CONFIG.amountFocusDelaySec)
 		end
 
-		local okUse = triggerGuiObject(useButton, true)
-		task.wait(0.2)
-		dismissKeyboardQuietly()
-		return okUse
+		setLabelSafe(itemStatusLabel, "Status: Activating Use (" .. qty .. ")...")
+		return activateUseButton(useButton)
 	end
 
 	local function useItemInOpenInventory(itemName: string, amount: string?): boolean
+		setLabelSafe(itemStatusLabel, "Status: Finding " .. itemName .. "...")
 		local matched = findInventoryItem(itemName)
 		if not matched then return false end
 		local targetBtn = matched:FindFirstChild("Button") or matched
-		if not triggerGuiObject(targetBtn, true) then return false end
+		setLabelSafe(itemStatusLabel, "Status: Selecting " .. itemName .. "...")
+		if not selectWithUiNav(targetBtn) then return false end
 		task.wait(ITEM_CONFIG.afterSelectDelaySec)
 		return confirmSelectedItemUse(amount or "1")
 	end
@@ -2393,6 +2395,7 @@ task.spawn(function()
 			setInventoryVisible(false)
 		end)
 
+		setLabelSafe(itemStatusLabel, "Status: Opening Inventory...")
 		setInventoryVisible(true)
 		task.wait(ITEM_CONFIG.openInventoryDelaySec)
 
@@ -2408,7 +2411,6 @@ task.spawn(function()
 				stoppedByBiome = true
 				setLabelSafe(itemStatusLabel, "Status: Aborted BR (" .. preReason .. ")")
 			else
-				setLabelSafe(itemStatusLabel, "Status: Using Biome Randomizer...")
 				if useItemInOpenInventory("Biome Randomizer", amount) then
 					usedBr = true
 					usedAny = true
@@ -2427,10 +2429,10 @@ task.spawn(function()
 				setLabelSafe(itemStatusLabel, "Status: Aborted SC (" .. midReason .. ")")
 			else
 				if usedBr then
+					setLabelSafe(itemStatusLabel, string.format("Status: Waiting SC (%.1fs)...", betweenSec))
 					task.wait(betweenSec)
 				end
 				if canRunItemCycleNow() then
-					setLabelSafe(itemStatusLabel, "Status: Using Strange Controller...")
 					if useItemInOpenInventory("Strange Controller", amount) then
 						usedAny = true
 					end
@@ -2442,6 +2444,7 @@ task.spawn(function()
 			end
 		end
 
+		setLabelSafe(itemStatusLabel, "Status: Closing Inventory...")
 		task.wait(ITEM_CONFIG.closeInventoryDelaySec)
 		setInventoryVisible(false)
 		pcall(task.cancel, releaseTask)
