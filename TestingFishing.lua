@@ -124,7 +124,7 @@ local attrSellEventJson = "__FishSellEventJson"
 local attrMerchantEventSeq = "__FishMerchantEventSeq"
 local attrMerchantEventTag = "__FishMerchantEventTag"
 
--- Item / Auto BR & SC attributes
+-- Item / Auto BR & SC attributes (kept for compatibility)
 local attrItemBusy = "__FishItemBusy"
 local attrItemBrEnabled = "__FishItemBrEnabled"
 local attrItemScEnabled = "__FishItemScEnabled"
@@ -267,8 +267,8 @@ local BIOME_THUMBNAILS = {
 	["BLOOD RAIN"] = buildBiomeImageUrl("BLOOD20RAIN.png", 2),
 	["GRAVEYARD"] = buildBiomeImageUrl("GRAVEYARD.png", 2),
 	["PUMPKIN MOON"] = buildBiomeImageUrl("PUMPKIN MOON.png", 2),
-	["INCINERATOR"] = buildBiomeImageUrl("blazing sun.png", 2),
-	["BLAZING SUN"] = buildBiomeImageUrl("incinerator.png", 2),
+	["INCINERATOR"] = buildBiomeImageUrl("incinerator.png", 2),
+	["BLAZING SUN"] = buildBiomeImageUrl("blazing sun.png", 2),
 }
 
 local MERCHANT_DEFAULT_COLOR = 0xFFFFFF
@@ -633,7 +633,32 @@ local function formatCountLines(names: { string }, counts: { [string]: number },
 	return table.concat(lines, ", ")
 end
 
--- All-Time Persistent Stats
+-- All-Time Persistent Stats (with .bak recovery & regression guards)
+local statsInitialLoadFailed = false
+local statsLastDiskTotal = -1
+
+local function parseStatsJson(raw: any)
+	if type(raw) ~= "string" or raw == "" then return nil end
+	local okDec, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+	if not okDec or type(dec) ~= "table" then return nil end
+	return {
+		totalCaught = math.max(0, math.floor(tonumber(dec.totalCaught) or 0)),
+		totalFail = math.max(0, math.floor(tonumber(dec.totalFail) or 0)),
+		totalRunningSec = math.max(0, math.floor(tonumber(dec.totalRunningSec) or 0)),
+		biomeCounts = normalizeBiomeCounts(dec.biomeCounts),
+		merchantCounts = normalizeMerchantCounts(dec.merchantCounts),
+	}
+end
+
+local function sumStatsActivity(st): number
+	if type(st) ~= "table" then return 0 end
+	return (tonumber(st.totalCaught) or 0)
+		+ (tonumber(st.totalFail) or 0)
+		+ (tonumber(st.totalRunningSec) or 0)
+		+ sumBiomeCounts(st.biomeCounts or {})
+		+ sumMerchantCounts(st.merchantCounts or {})
+end
+
 local function loadPersistentStats()
 	local stats = {
 		totalCaught = 0,
@@ -642,21 +667,29 @@ local function loadPersistentStats()
 		biomeCounts = normalizeBiomeCounts(nil),
 		merchantCounts = normalizeMerchantCounts(nil),
 	}
+	statsInitialLoadFailed = false
+	statsLastDiskTotal = -1
 	local readFn, isFileFn = getExecFn("readfile"), getExecFn("isfile")
 	if readFn and isFileFn then
-		local path = getPersistentStoreFolder() .. "/Stats.json"
-		if isFileFn(path) then
-			local ok, raw = pcall(readFn, path)
-			if ok and type(raw) == "string" and raw ~= "" then
-				local okDec, dec = pcall(function() return HttpService:JSONDecode(raw) end)
-				if okDec and type(dec) == "table" then
-					stats.totalCaught = math.max(0, math.floor(tonumber(dec.totalCaught) or 0))
-					stats.totalFail = math.max(0, math.floor(tonumber(dec.totalFail) or 0))
-					stats.totalRunningSec = math.max(0, math.floor(tonumber(dec.totalRunningSec) or 0))
-					stats.biomeCounts = normalizeBiomeCounts(dec.biomeCounts)
-					stats.merchantCounts = normalizeMerchantCounts(dec.merchantCounts)
-				end
-			end
+		local folder = getPersistentStoreFolder()
+		local path = folder .. "/Stats.json"
+		local bakPath = folder .. "/Stats.json.bak"
+		local existsMain = isFileFn(path)
+		local existsBak = pcall(isFileFn, bakPath) and isFileFn(bakPath)
+
+		local parsedMain = existsMain and parseStatsJson(select(2, pcall(readFn, path))) or nil
+		local parsedBak = existsBak and parseStatsJson(select(2, pcall(readFn, bakPath))) or nil
+
+		if parsedMain then
+			stats = parsedMain
+			statsLastDiskTotal = sumStatsActivity(parsedMain)
+		elseif parsedBak then
+			warn("[stats] Stats.json unreadable/corrupt, recovered from Stats.json.bak")
+			stats = parsedBak
+			statsLastDiskTotal = sumStatsActivity(parsedBak)
+		elseif existsMain or existsBak then
+			statsInitialLoadFailed = true
+			warn("[stats] existing Stats.json/bak unreadable, blocking overwrite until recovered")
 		end
 	end
 	return stats
@@ -665,15 +698,43 @@ end
 local function savePersistentStats(stats)
 	local writeFn = getExecFn("writefile")
 	if not writeFn then return end
+	if statsInitialLoadFailed then
+		warn("[stats] skipped save because initial load failed")
+		return
+	end
 	pcall(function()
 		ensureStoreFolder()
-		writeFn(getPersistentStoreFolder() .. "/Stats.json", HttpService:JSONEncode({
+		local folder = getPersistentStoreFolder()
+		local path = folder .. "/Stats.json"
+		local bakPath = folder .. "/Stats.json.bak"
+
+		local payloadTable = {
 			totalCaught = math.max(0, math.floor(tonumber(stats.totalCaught) or 0)),
 			totalFail = math.max(0, math.floor(tonumber(stats.totalFail) or 0)),
 			totalRunningSec = math.max(0, math.floor(tonumber(stats.totalRunningSec) or 0)),
 			biomeCounts = normalizeBiomeCounts(stats.biomeCounts),
 			merchantCounts = normalizeMerchantCounts(stats.merchantCounts),
-		}))
+		}
+		local nextTotal = sumStatsActivity(payloadTable)
+
+		local readFn, isFileFn = getExecFn("readfile"), getExecFn("isfile")
+		local diskRaw = (readFn and isFileFn and isFileFn(path)) and select(2, pcall(readFn, path)) or nil
+		local diskParsed = parseStatsJson(diskRaw)
+		if diskParsed then
+			local diskTotal = sumStatsActivity(diskParsed)
+			if nextTotal == 0 and diskTotal > 0 then
+				warn("[stats] blocked zero-overwrite on non-empty Stats.json")
+				return
+			end
+			if statsLastDiskTotal >= 0 and nextTotal < diskTotal then
+				warn("[stats] blocked regression overwrite on Stats.json", nextTotal, "<", diskTotal)
+				return
+			end
+			pcall(writeFn, bakPath, diskRaw)
+		end
+
+		writeFn(path, HttpService:JSONEncode(payloadTable))
+		statsLastDiskTotal = nextTotal
 	end)
 end
 
@@ -1137,8 +1198,8 @@ local statsSyncConn = player:GetAttributeChangedSignal(attrStatsSyncSeq):Connect
 
 	sessionStats.totalCaught += dCaught
 	sessionStats.totalFail += dFail
-	persistentStats.totalCaught = c
-	persistentStats.totalFail = f
+	persistentStats.totalCaught = math.max(persistentStats.totalCaught, c)
+	persistentStats.totalFail = math.max(persistentStats.totalFail, f)
 	flushRunningTime(true)
 end)
 
@@ -1195,7 +1256,6 @@ end
 
 local function computeActivityStatus(): string
 	if player:GetAttribute(attrSelling) == true then return "Selling" end
-	if player:GetAttribute(attrItemBusy) == true then return "Using BR/SC" end
 	if player:GetAttribute(attrEnabled) ~= true then return "Paused" end
 	if player:GetAttribute(attrActive) == true then return "Fishing (Minigame)" end
 	return "Fishing"
@@ -1209,7 +1269,6 @@ local homeBiomeLabel, homeActivityLabel, homeBagLabel, homeSpotLabel, homeFlagsL
 local statsTotalBiomesLabel, statsPermBiomesLabel, statsEventBiomesLabel
 local statsTotalMerchantsLabel, statsMerchantsDetailLabel
 local statsCaughtLabel, statsFailedLabel, statsRunningTimeLabel
-local itemStatusLabel
 
 local function setLabelSafe(lbl, text: string)
 	if lbl and type(lbl.Set) == "function" then pcall(function() lbl:Set(text) end) end
@@ -1274,7 +1333,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 	local homeTab = rayfieldWindow:CreateTab("Home")
 	local statsTab = rayfieldWindow:CreateTab("Stats")
 	local mainTab = rayfieldWindow:CreateTab("Main")
-	local itemTab = rayfieldWindow:CreateTab("Item")
 	local webhookTab = rayfieldWindow:CreateTab("Webhooks")
 	local miscTab = rayfieldWindow:CreateTab("Misc")
 
@@ -1408,91 +1466,6 @@ if okRayfield and type(Rayfield) == "table" and type(Rayfield.CreateWindow) == "
 				refreshHomeStatus()
 				notifyRayfield("Spot Manager", "Removed saved spot.", 3)
 			end
-		end,
-	})
-
-	-- Item Tab (หลัง Main)
-	itemStatusLabel = itemTab:CreateLabel("Status: Idle | Guard: Waiting Minigame Idle")
-
-	itemTab:CreateToggle({
-		Name = "Auto Biome Randomizer (BR)",
-		CurrentValue = player:GetAttribute(attrItemBrEnabled) == true,
-		Flag = "AutoItemBrEnabled",
-		Callback = function(val)
-			player:SetAttribute(attrItemBrEnabled, val == true)
-		end,
-	})
-
-	itemTab:CreateToggle({
-		Name = "Auto Strange Controller (SC)",
-		CurrentValue = player:GetAttribute(attrItemScEnabled) == true,
-		Flag = "AutoItemScEnabled",
-		Callback = function(val)
-			player:SetAttribute(attrItemScEnabled, val == true)
-		end,
-	})
-
-	itemTab:CreateInput({
-		Name = "Cycle Interval (sec)",
-		CurrentValue = tostring(tonumber(player:GetAttribute(attrItemCycleSec)) or 300),
-		PlaceholderText = "300",
-		RemoveTextAfterFocusLost = false,
-		Flag = "ItemCycleSec",
-		Callback = function(text)
-			local num = math.clamp(tonumber(tostring(text or ""):gsub("[^%d%.]", "")) or 300, 10, 86400)
-			player:SetAttribute(attrItemCycleSec, num)
-		end,
-	})
-
-	itemTab:CreateInput({
-		Name = "Delay BR to SC (sec)",
-		CurrentValue = tostring(tonumber(player:GetAttribute(attrItemBetweenSec)) or 2.5),
-		PlaceholderText = "2.5",
-		RemoveTextAfterFocusLost = false,
-		Flag = "ItemBetweenSec",
-		Callback = function(text)
-			local num = math.clamp(tonumber(tostring(text or ""):gsub("[^%d%.]", "")) or 2.5, 2, 10)
-			player:SetAttribute(attrItemBetweenSec, num)
-		end,
-	})
-
-	itemTab:CreateInput({
-		Name = "Use Amount",
-		CurrentValue = tostring(player:GetAttribute(attrItemAmount) or "1"),
-		PlaceholderText = "1",
-		RemoveTextAfterFocusLost = false,
-		Flag = "ItemUseAmount",
-		Callback = function(text)
-			local cleaned = tostring(text or ""):gsub("%D", "")
-			if cleaned == "" then cleaned = "1" end
-			player:SetAttribute(attrItemAmount, cleaned)
-		end,
-	})
-
-	local initialProtectedSet = decodeProtectedBiomes(player:GetAttribute(attrItemProtectedBiomesJson))
-	local initialProtectedList = {}
-	for _, b in ipairs(BIOME_LIST) do
-		if initialProtectedSet[b] then table.insert(initialProtectedList, b) end
-	end
-
-	itemTab:CreateDropdown({
-		Name = "Avoid Changing Biomes (Stop BR/SC)",
-		Options = BIOME_LIST,
-		CurrentOption = initialProtectedList,
-		MultipleOptions = true,
-		Flag = "ItemProtectedBiomes",
-		Callback = function(selected)
-			local set = extractMultiBiomeSelection(selected)
-			player:SetAttribute(attrItemProtectedBiomesJson, encodeProtectedBiomes(set))
-		end,
-	})
-
-	itemTab:CreateButton({
-		Name = "Test BR / SC Cycle Now",
-		Callback = function()
-			setLabelSafe(itemStatusLabel, "Status: Queued Test Cycle...")
-			player:SetAttribute(attrItemTestReq, (tonumber(player:GetAttribute(attrItemTestReq)) or 0) + 1)
-			notifyRayfield("Item", "Queued BR/SC cycle test.", 3)
 		end,
 	})
 
@@ -2127,370 +2100,6 @@ do
 		pcall(function() merchantConn:Disconnect() end)
 	end)
 end
-
--- Branch D (Independent): Auto BR / SC Controller (UI Nav + Button:Activate() for Use)
-task.spawn(function()
-	local ITEM_CONFIG = {
-		openInventoryDelaySec = 0.25,
-		tabSwitchDelaySec = 0.15,
-		searchDebounceSec = 0.25,
-		scrollDelaySec = 0.08,
-		selectFocusDelaySec = 0.08,
-		afterSelectDelaySec = 0.15,
-		amountFocusDelaySec = 0.10,
-		closeInventoryDelaySec = 0.25,
-		checkDelaySec = 1,
-		lockTimeoutSec = 15,
-	}
-
-	local lastCycleUse = -999999
-	local firstBootPending = true
-	local lastTestReqSeen = tonumber(player:GetAttribute(attrItemTestReq)) or 0
-
-	local function getCurrentBiomeSafe(): string
-		return normalizeBiomeName(player:GetAttribute(attrBiomeCurrent)) or "NORMAL"
-	end
-
-	local function isProtectedBiome(biomeName: string): boolean
-		local protSet = decodeProtectedBiomes(player:GetAttribute(attrItemProtectedBiomesJson))
-		return protSet[biomeName] == true
-	end
-
-	local function canRunItemCycleNow(): (boolean, string)
-		if player:GetAttribute(attrSelling) == true then
-			return false, "Selling"
-		end
-		local lastAct = tostring(player:GetAttribute(attrLastActivity) or "")
-		if lastAct:find("^Selling") then
-			return false, lastAct
-		end
-		if player:GetAttribute(attrEnabled) == true and (player:GetAttribute(attrActive) == true or lastAct == "In Minigame") then
-			return false, "In Minigame"
-		end
-		return true, "Ready"
-	end
-
-	local function dismissKeyboardQuietly()
-		pcall(function()
-			local pGui = player:FindFirstChildOfClass("PlayerGui")
-			local main = pGui and pGui:FindFirstChild("MainInterface")
-			local inv = main and main:FindFirstChild("Inventory")
-			local items = inv and inv:FindFirstChild("Items")
-			local content = items and items:FindFirstChild("Search") and items.Search:FindFirstChild("Content")
-			if content and content:IsA("TextBox") and content:IsFocused() then
-				content:ReleaseFocus(false)
-			end
-			local useAmount = inv and inv:FindFirstChild("Index") and inv.Index:FindFirstChild("ItemIndex")
-				and inv.Index.ItemIndex:FindFirstChild("UseHolder") and inv.Index.ItemIndex.UseHolder:FindFirstChild("UseAmount")
-			if useAmount and useAmount:IsA("TextBox") and useAmount:IsFocused() then
-				useAmount:ReleaseFocus(false)
-			end
-		end)
-		pcall(function() GuiService.SelectedObject = nil end)
-	end
-
-	local function getInventoryUi()
-		local pGui = player:FindFirstChildOfClass("PlayerGui")
-		local main = pGui and pGui:FindFirstChild("MainInterface")
-		return main and main:FindFirstChild("Inventory") or nil
-	end
-
-	local function setInventoryVisible(visible: boolean)
-		local inv = getInventoryUi()
-		if not inv then return end
-		pcall(function() (inv :: any).Visible = visible end)
-		if not visible then dismissKeyboardQuietly() end
-	end
-
-	local function getItemsUi()
-		local inv = getInventoryUi()
-		return inv and inv:FindFirstChild("Items") or nil
-	end
-
-	local function getUseHolder()
-		local inv = getInventoryUi()
-		local index = inv and inv:FindFirstChild("Index")
-		local itemIndex = index and index:FindFirstChild("ItemIndex")
-		local useHolder = itemIndex and itemIndex:FindFirstChild("UseHolder")
-		if not useHolder then return nil, nil, nil end
-		return useHolder, useHolder:FindFirstChild("UseAmount"), useHolder:FindFirstChild("UseButton")
-	end
-
-	local function resolveGuiButton(inst: Instance?): GuiObject?
-		if not inst then return nil end
-		if inst:IsA("GuiButton") then return inst end
-		local btn = inst:FindFirstChild("Button")
-		if btn and btn:IsA("GuiObject") then return btn end
-		local anyBtn = inst:FindFirstChildWhichIsA("GuiButton", true)
-		if anyBtn then return anyBtn end
-		return inst:IsA("GuiObject") and inst or nil
-	end
-
-	local function scrollToItem(scroll: ScrollingFrame, target: GuiObject)
-		local targetY = (target.AbsolutePosition.Y - scroll.AbsolutePosition.Y) + scroll.CanvasPosition.Y
-		local centeredY = math.max(0, targetY - (scroll.AbsoluteSize.Y * 0.5) + (target.AbsoluteSize.Y * 0.5))
-		scroll.CanvasPosition = Vector2.new(scroll.CanvasPosition.X, centeredY)
-	end
-
-	local function pressNavConfirm(): boolean
-		local vim = getVim()
-		if not vim then return false end
-		local ok1 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.Return, false, game) end)
-		task.wait(0.04)
-		local ok2 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.Return, false, game) end)
-		if ok1 and ok2 then return true end
-		local ok3 = pcall(function() vim:SendKeyEvent(true, Enum.KeyCode.ButtonA, false, game) end)
-		task.wait(0.04)
-		local ok4 = pcall(function() vim:SendKeyEvent(false, Enum.KeyCode.ButtonA, false, game) end)
-		return ok3 and ok4
-	end
-
-	local function selectWithUiNav(target: Instance?): GuiObject?
-		local guiObj = resolveGuiButton(target)
-		if not guiObj or not guiObj.Parent then return nil end
-		local scroll = guiObj:FindFirstAncestorOfClass("ScrollingFrame")
-		if scroll then
-			scrollToItem(scroll, guiObj)
-			task.wait(ITEM_CONFIG.scrollDelaySec)
-		end
-		pcall(function() GuiService.SelectedObject = guiObj end)
-		task.wait(ITEM_CONFIG.selectFocusDelaySec)
-		pressNavConfirm()
-		return guiObj
-	end
-
-	local function activateUseButton(useButton: Instance?): boolean
-		local btn = resolveGuiButton(useButton)
-		if not btn or not btn.Parent then return false end
-		if btn.Visible == false or (btn:IsA("GuiButton") and btn.Active == false) then
-			return false
-		end
-
-		pcall(function() GuiService.SelectedObject = btn end)
-		task.wait(0.05)
-
-		if btn:IsA("TextButton") or btn:IsA("ImageButton") then
-			local ok = pcall(function() (btn :: any):Activate() end)
-			if ok then
-				task.wait(0.08)
-				return true
-			end
-		end
-
-		local g = getEnv()
-		if type(g.getconnections) == "function" then
-			for _, sigName in ipairs({ "Activated", "MouseButton1Click" }) do
-				local okSig, sig = pcall(function() return (btn :: any)[sigName] end)
-				if okSig and sig then
-					local okConn, conns = pcall(g.getconnections, sig)
-					if okConn and type(conns) == "table" and #conns > 0 then
-						for _, c in ipairs(conns) do
-							if type(c.Fire) == "function" then pcall(function() c:Fire() end)
-							elseif type(c.Function) == "function" then pcall(c.Function) end
-						end
-						return true
-					end
-				end
-			end
-		end
-
-		return pressNavConfirm()
-	end
-
-	local function matchItemName(inst: Instance, queryLower: string): boolean
-		if inst.Name:lower():find(queryLower, 1, true) then return true end
-		for _, d in ipairs(inst:GetDescendants()) do
-			if d:IsA("TextLabel") or d:IsA("TextButton") then
-				if d.Text:lower():find(queryLower, 1, true) then return true end
-			end
-		end
-		return false
-	end
-
-	local function findInventoryItem(itemName: string): Instance?
-		local items = getItemsUi()
-		if not items then return nil end
-
-		local itemsTab = items:FindFirstChild("ItemsTab")
-		if itemsTab then
-			selectWithUiNav(itemsTab)
-			task.wait(ITEM_CONFIG.tabSwitchDelaySec)
-		end
-
-		local search = items:FindFirstChild("Search")
-		local content = search and search:FindFirstChild("Content")
-		if content and (content:IsA("TextBox") or content:IsA("TextLabel")) then
-			pcall(function()
-				content.Text = itemName
-				if content:IsA("TextBox") then content:ReleaseFocus(false) end
-			end)
-			task.wait(ITEM_CONFIG.searchDebounceSec)
-		end
-
-		local itemGrid = items:FindFirstChild("ItemGrid")
-		local scroll = itemGrid and itemGrid:FindFirstChild("ItemGridScrollingFrame")
-		if not scroll or not scroll:IsA("ScrollingFrame") then return nil end
-
-		local queryLower = itemName:lower()
-		for _, child in ipairs(scroll:GetDescendants()) do
-			if (child:IsA("GuiObject") or child:IsA("Frame")) and matchItemName(child, queryLower) then
-				return child
-			end
-		end
-		return nil
-	end
-
-	local function confirmSelectedItemUse(amount: string?): boolean
-		local useHolder, useAmount, useButton = getUseHolder()
-		if not useHolder or not useButton then return false end
-
-		local qty = tostring(amount or "1")
-		if useAmount and (useAmount:IsA("TextBox") or useAmount:IsA("TextLabel")) then
-			pcall(function()
-				useAmount.Text = qty
-				if useAmount:IsA("TextBox") then useAmount:ReleaseFocus(false) end
-			end)
-			task.wait(ITEM_CONFIG.amountFocusDelaySec)
-		end
-
-		setLabelSafe(itemStatusLabel, "Status: Activating Use (" .. qty .. ")...")
-		return activateUseButton(useButton)
-	end
-
-	local function useItemInOpenInventory(itemName: string, amount: string?): boolean
-		setLabelSafe(itemStatusLabel, "Status: Finding " .. itemName .. "...")
-		local matched = findInventoryItem(itemName)
-		if not matched then return false end
-		local targetBtn = matched:FindFirstChild("Button") or matched
-		setLabelSafe(itemStatusLabel, "Status: Selecting " .. itemName .. "...")
-		if not selectWithUiNav(targetBtn) then return false end
-		task.wait(ITEM_CONFIG.afterSelectDelaySec)
-		return confirmSelectedItemUse(amount or "1")
-	end
-
-	local function runBrScCycle(forceTest: boolean?)
-		local brEnabled = player:GetAttribute(attrItemBrEnabled) == true
-		local scEnabled = player:GetAttribute(attrItemScEnabled) == true
-		if not brEnabled and not scEnabled then
-			setLabelSafe(itemStatusLabel, "Status: Idle (BR & SC OFF)")
-			return
-		end
-
-		local okWindow, reason = canRunItemCycleNow()
-		if not okWindow then
-			setLabelSafe(itemStatusLabel, "Status: Waiting (" .. reason .. ")")
-			return
-		end
-
-		local startBiome = getCurrentBiomeSafe()
-		if not forceTest and isProtectedBiome(startBiome) then
-			lastCycleUse = os.clock()
-			setLabelSafe(itemStatusLabel, "Status: Skipped (Protected Biome: " .. startBiome .. ")")
-			return
-		end
-
-		player:SetAttribute(attrItemBusy, true)
-		local releaseTask = task.delay(ITEM_CONFIG.lockTimeoutSec, function()
-			player:SetAttribute(attrItemBusy, false)
-			setInventoryVisible(false)
-		end)
-
-		setLabelSafe(itemStatusLabel, "Status: Opening Inventory...")
-		setInventoryVisible(true)
-		task.wait(ITEM_CONFIG.openInventoryDelaySec)
-
-		local amount = tostring(player:GetAttribute(attrItemAmount) or "1")
-		local betweenSec = math.clamp(tonumber(player:GetAttribute(attrItemBetweenSec)) or 2.5, 2, 10)
-		local usedAny = false
-		local usedBr = false
-		local stoppedByBiome = false
-
-		if brEnabled then
-			local okPre, preReason = canRunItemCycleNow()
-			if not okPre then
-				stoppedByBiome = true
-				setLabelSafe(itemStatusLabel, "Status: Aborted BR (" .. preReason .. ")")
-			else
-				if useItemInOpenInventory("Biome Randomizer", amount) then
-					usedBr = true
-					usedAny = true
-				end
-				local afterBrBiome = getCurrentBiomeSafe()
-				if not forceTest and isProtectedBiome(afterBrBiome) then
-					stoppedByBiome = true
-					setLabelSafe(itemStatusLabel, "Status: Done Early (Biome: " .. afterBrBiome .. ")")
-				end
-			end
-		end
-
-		if scEnabled and not stoppedByBiome then
-			local okMid, midReason = canRunItemCycleNow()
-			if not okMid then
-				setLabelSafe(itemStatusLabel, "Status: Aborted SC (" .. midReason .. ")")
-			else
-				if usedBr then
-					setLabelSafe(itemStatusLabel, string.format("Status: Waiting SC (%.1fs)...", betweenSec))
-					task.wait(betweenSec)
-				end
-				if canRunItemCycleNow() then
-					if useItemInOpenInventory("Strange Controller", amount) then
-						usedAny = true
-					end
-					local afterScBiome = getCurrentBiomeSafe()
-					if not forceTest and isProtectedBiome(afterScBiome) then
-						setLabelSafe(itemStatusLabel, "Status: Done Early (Biome: " .. afterScBiome .. ")")
-					end
-				end
-			end
-		end
-
-		setLabelSafe(itemStatusLabel, "Status: Closing Inventory...")
-		task.wait(ITEM_CONFIG.closeInventoryDelaySec)
-		setInventoryVisible(false)
-		pcall(task.cancel, releaseTask)
-		player:SetAttribute(attrItemBusy, false)
-
-		if usedAny or stoppedByBiome then
-			lastCycleUse = os.clock()
-			if not stoppedByBiome then
-				setLabelSafe(itemStatusLabel, "Status: Cycle Done (Biome: " .. getCurrentBiomeSafe() .. ")")
-			end
-		else
-			setLabelSafe(itemStatusLabel, "Status: No Item Used")
-		end
-	end
-
-	while player.Parent and player:GetAttribute(attrSession) == bridgeSession do
-		task.wait(ITEM_CONFIG.checkDelaySec)
-		if player:GetAttribute(attrItemBusy) == true then continue end
-
-		local testReq = tonumber(player:GetAttribute(attrItemTestReq)) or 0
-		if testReq ~= lastTestReqSeen then
-			lastTestReqSeen = testReq
-			runBrScCycle(true)
-			continue
-		end
-
-		local brEnabled = player:GetAttribute(attrItemBrEnabled) == true
-		local scEnabled = player:GetAttribute(attrItemScEnabled) == true
-		if not brEnabled and not scEnabled then continue end
-
-		local okWindow, reason = canRunItemCycleNow()
-		if not okWindow then
-			setLabelSafe(itemStatusLabel, "Status: Waiting (" .. reason .. ")")
-			continue
-		end
-
-		local cycleSec = math.clamp(tonumber(player:GetAttribute(attrItemCycleSec)) or 300, 10, 86400)
-		local now = os.clock()
-		if firstBootPending then
-			firstBootPending = false
-			runBrScCycle(false)
-		elseif (now - lastCycleUse) >= cycleSec then
-			runBrScCycle(false)
-		end
-	end
-end)
 
 -- Branch B (Independent): Host VIM Bridge + Exit Stats Flush
 local hostVimInput = createVimReelInput()
