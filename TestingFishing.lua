@@ -721,7 +721,7 @@ local function postStatsWebhook(reasonLabel: string?, blocking: boolean?)
 	local fields = {
 		{ name = "Total Biomes (Session)", value = tostring(sTotalBiomes), inline = true },
 		{ name = "Permanent Biomes", value = string.format("%d (%s)", sPermBiomes, formatCountLines(PERMANENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
-		{ name = "Event Biomes (Aurora)", value = string.format("%d (%s)", sEventBiomes, formatCountLines(EVENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
+		{ name = "Event Biomes", value = string.format("%d (%s)", sEventBiomes, formatCountLines(EVENT_BIOME_LIST, sessionStats.biomeCounts, "None")), inline = false },
 		{ name = "Total Merchants (Session)", value = tostring(sTotalMerchants), inline = true },
 		{ name = "Merchants Found", value = formatCountLines(MERCHANT_LIST, sessionStats.merchantCounts, "None"), inline = true },
 		{ name = "Total Fish Caught", value = tostring(sessionStats.totalCaught), inline = true },
@@ -1175,7 +1175,7 @@ local function refreshStatsTab()
 
 	setLabelSafe(statsTotalBiomesLabel, "Total Biomes: " .. tostring(totalBiomes))
 	setLabelSafe(statsPermBiomesLabel, string.format("Permanent Biomes (%d): %s", permTotal, formatCountLines(PERMANENT_BIOME_LIST, persistentStats.biomeCounts, "None")))
-	setLabelSafe(statsEventBiomesLabel, string.format("Event Biomes - Aurora (%d): %s", eventTotal, formatCountLines(EVENT_BIOME_LIST, persistentStats.biomeCounts, "None")))
+	setLabelSafe(statsEventBiomesLabel, string.format("Event Biomes (%d): %s", eventTotal, formatCountLines(EVENT_BIOME_LIST, persistentStats.biomeCounts, "None")))
 	setLabelSafe(statsTotalMerchantsLabel, "Total Merchants: " .. tostring(totalMerchants))
 	setLabelSafe(statsMerchantsDetailLabel, "Merchants: " .. formatCountLines(MERCHANT_LIST, persistentStats.merchantCounts, "None"))
 	setLabelSafe(statsCaughtLabel, "Total Fish Caught: " .. tostring(persistentStats.totalCaught))
